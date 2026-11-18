@@ -1180,6 +1180,18 @@ int bdmUpdateDeviceData(item_list_t *itemList)
         if (itemList->owner != NULL) {
             LOG("bdmUpdateDeviceData: setting device %d visible\n", itemList->mode);
             ((opl_io_module_t *)itemList->owner)->menuItem.visible = 1;
+
+            /* Default menu "UDPFS Games": the page only exists once the
+               server answers, after start-up chose the default, so switch
+               to it the first time it appears (unless a button was pressed). */
+            static int udpfsDefaultDone = 0;
+            if (!udpfsDefaultDone && gDefaultDevice == BDM_MODE + BDM_UDPFS_SLOT && !KeyPressedOnce &&
+                (!strcmp(pDeviceData->bdmDriver, "udpfs") || !strcmp(pDeviceData->bdmDriver, "udp"))) {
+                udpfsDefaultDone = 1;
+                struct gui_update_t *op = guiOpCreate(GUI_OP_SELECT_MENU);
+                op->menu.menu = &((opl_io_module_t *)itemList->owner)->menuItem;
+                guiDeferUpdate(op);
+            }
         }
 
         // Close the device handle.

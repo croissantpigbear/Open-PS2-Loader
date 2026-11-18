@@ -17,6 +17,7 @@
 #include "include/config.h"
 #include "include/system.h"
 #include "include/ethsupport.h"
+#include "include/bdmsupport.h"
 #include "include/compatupd.h"
 #include "include/pggsm.h"
 #include "include/sound.h"
@@ -538,12 +539,16 @@ int guiDeviceTypeToIoMode(int deviceType)
         return HDD_MODE;
     else if (deviceType == 3)
         return APP_MODE;
+    else if (deviceType == 5)
+        return BDM_MODE + BDM_UDPFS_SLOT; // UDPFS Games: the page appears once the server answers
     else
         return MMCE_MODE;
 }
 
 int guiIoModeToDeviceType(int ioMode)
 {
+    if (ioMode == BDM_MODE + BDM_UDPFS_SLOT)
+        return 5;
     switch (ioMode) {
         case BDM_MODE:
         case BDM_MODE1:
@@ -567,7 +572,7 @@ int guiIoModeToDeviceType(int ioMode)
 void guiShowConfig()
 {
     // configure the enumerations
-    const char *deviceNames[] = {_l(_STR_BDM_GAMES), _l(_STR_NET_GAMES), _l(_STR_HDD_GAMES), _l(_STR_APPS), _l(_STR_MMCE), NULL};
+    const char *deviceNames[] = {_l(_STR_BDM_GAMES), _l(_STR_NET_GAMES), _l(_STR_HDD_GAMES), _l(_STR_APPS), _l(_STR_MMCE), _l(_STR_UDPFS_GAMES), NULL};
     const char *deviceModes[] = {_l(_STR_OFF), _l(_STR_MANUAL), _l(_STR_AUTO), NULL};
 
     diaSetEnum(diaConfig, CFG_DEFDEVICE, deviceNames);

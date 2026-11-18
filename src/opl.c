@@ -1899,7 +1899,8 @@ static void deferredInit(void)
     struct gui_update_t *id = guiOpCreate(GUI_INIT_DONE);
     guiDeferUpdate(id);
 
-    if (list_support[gDefaultDevice].support) {
+    /* "UDPFS Games" is selected by bdmsupport.c once the server answers. */
+    if (list_support[gDefaultDevice].support && (gDefaultDevice != BDM_MODE + BDM_UDPFS_SLOT || list_support[gDefaultDevice].menuItem.visible)) {
         id = guiOpCreate(GUI_OP_SELECT_MENU);
         id->menu.menu = &list_support[gDefaultDevice].menuItem;
         guiDeferUpdate(id);

@@ -1,0 +1,91 @@
+# Run by hand (Actions > UDPFS release > Run workflow) on the udpfs branch
+# with a tag such as udpfs-v1.1. GitHub builds OPL-RA with UDPFS and the
+# two themes (from croissantpigbear/udpfs-server) and publishes them as a
+# release. Running it again with the same tag replaces that release.
+name: UDPFS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release, such as udpfs-v1.1 (it is created if it does not exist)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag }}
+
+jobs:
+  opl:
+    runs-on: ubuntu-latest
+    container: ghcr.io/ps2homebrew/ps2homebrew:main
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build OPL-RA with UDPFS
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          make clean
+          make
+          mkdir out
+          cp OPNPS2LD.ELF out/OPL-RA-udpfs.ELF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opl
+          path: out/
+
+  themes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: croissantpigbear/udpfs-server
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the two themes
+        run: |
+          pip install pillow
+          python3 themes/make_theme.py out themes/fonts
+          python3 themes/make_shelf.py out themes/fonts
+          cd out
+          zip -qr ../thm_TrophyNight.zip thm_TrophyNight
+          zip -qr ../thm_Shelf.zip thm_Shelf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: themes
+          path: thm_*.zip
+
+  release:
+    needs: [opl, themes]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: built
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'NOTES'
+          OPL-RA with UDPFS: PS2 games from a folder on your PC or Mac over the
+          network, with RetroAchievements.
+
+          - OPL-RA-udpfs.ELF: put it on the PS2 and launch it like any OPL.
+          - thm_TrophyNight.zip, thm_Shelf.zip: themes for this build. Unzip to the
+            root of your OPL folder and choose them in Display settings.
+
+          You also need the server on your PC or Mac (Windows and macOS, Python
+          included): https://github.com/croissantpigbear/udpfs-server/releases/latest
+
+          What's new compared with OPL-RA: see README-UDPFS.md on the udpfs branch.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "OPL-RA with UDPFS $TAG" --notes-file notes.md \
+            built/OPL-RA-udpfs.ELF built/thm_TrophyNight.zip built/thm_Shelf.zip

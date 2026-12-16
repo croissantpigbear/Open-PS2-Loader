@@ -14,5 +14,19 @@ The server and the apps (UDPFS Server, OPL Library) are in
 [croissantpigbear/udpfs-server](https://github.com/croissantpigbear/udpfs-server),
 with ready builds of this ELF and two themes on its Releases page.
 
+OPL-RA has its own, separate UDPFS since December: "RA games from the PC
+(experimental)", where xeRAbora holds a disc image and starts the game.
+This branch keeps both. They share one network driver and stack in game
+(`modules/network/udpfs_smap`, `udpfs_ministack`) and the telemetry module
+on it (`raudp_ms`); a game picked in OPL from a UDPFS server loads the
+block device (`modules/network/udpfs/udpfs`), a game xeRAbora starts
+loads `udpfs_fhi`.
+
+Up to date with hacan359's `ra` branch as of 15 December 2026, plus these
+fixes from [Open PS2 Loader](https://github.com/ps2homebrew/Open-PS2-Loader):
+unaligned BDM reads, Ratchet & Clank 3 over SMB, Korean and Japanese UYA,
+the missing languages, the real media size for out-of-bounds reads, and
+the per-game parental lock.
+
 UDPFS comes from [Neutrino](https://github.com/rickgaiser/neutrino) by Rick
 Gaiser. Build as usual for OPL (`make` in the ps2homebrew Docker image).

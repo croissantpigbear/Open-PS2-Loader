@@ -31,6 +31,9 @@
   records the sender of every incoming IP packet from the local subnet;
   etharp_lookup_mac() (an export added to SMSTCPIP) reads it out. From
   then on every telemetry frame is built by hand.
+  When the network settings name the PC client, the request also goes
+  to that address, and frames to a PC outside the own subnet carry the
+  gateway's MAC, read from the same table.
   Nothing is stored between runs: the IOP is reset on every game launch,
   so a stale address cannot survive. Until the PC answers, telemetry
   stays silent and the query repeats, every second at first and then
@@ -44,14 +47,10 @@
   there (struct ra_event), where the VBLANK handler picks it up: a
   notice over the game, or the in-game reset.
 
-  The UDPFS build (RAUDP_MINISTACK, raudp_ms.irx). A game that runs from
-  a UDPFS server has no lwIP and no OPL SMAP driver: the network belongs
-  to Neutrino's SMAP driver and its ministack (modules/network/udpfs).
-  This build sends the same frames through smap_transmit() instead of
-  SMAPSendPacket(), and replaces both receive roads with one: a ministack
-  UDP port, whose callback queues the PC's messages for this thread.
-  Discovery broadcasts through ministack and takes the PC's MAC straight
-  from the reply's Ethernet header. The wire format does not change.
+  Built with RA_MINISTACK for a game read over UDPFS: there the network
+  belongs to the ministack of the UDPFS chain, and this module sends and
+  receives through it. Frames go out with udp_packet_send_ll, the PC's
+  messages arrive in a port handler, and discovery needs no lwIP.
 
   Licenced under Academic Free License version 3.0, like ee_core.
 */
@@ -59,22 +58,52 @@
 #include <tamtypes.h>
 #include <loadcore.h>
 #include <thbase.h>
+#include <intrman.h>
 #include <sifman.h>
 #include <smapregs.h>
-#ifdef RAUDP_MINISTACK
-#include "ministack_udp.h"
+#ifdef RA_MINISTACK
 #include "smap.h"
-/* Same frame, other driver. smap_transmit() waits for room itself; the
-   busy test below keeps us from getting there with a game to feed. */
-#define SMAPSendPacket(frame, len) smap_transmit((void *)(frame), (uint16_t)(len), NULL, 0)
+#include "mstack.h"
 #else
 #include "smap_tx.h"
 #include "smstcpip.h" /* lwip_*: used only during discovery */
+#endif
+#include "ra_snap.h"
 
+#ifdef RA_MINISTACK
+#define INADDR_BROADCAST 0xFFFFFFFFu
+
+/* Network byte order: the first octet in the low byte. */
+static u32 ra_inet_addr(const char *s)
+{
+    u32 ip = 0, part = 0;
+    int shift = 0;
+
+    for (; *s != '\0'; s++) {
+        if (*s == '.') {
+            ip |= (part & 0xFF) << shift;
+            shift += 8;
+            part = 0;
+        } else if (*s >= '0' && *s <= '9') {
+            part = part * 10 + (u32)(*s - '0');
+        } else {
+            return 0;
+        }
+    }
+    return shift == 24 ? ip | ((part & 0xFF) << 24) : 0;
+}
+
+static u32 ra_swap32(u32 v)
+{
+    return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24);
+}
+
+#define inet_addr ra_inet_addr
+#define htonl     ra_swap32
+#else
 /* Added to SMSTCPIP (etharp.c), export 42. Not part of smstcpip.h. */
 int etharp_lookup_mac(unsigned int ipaddr, unsigned char *mac_out);
 #endif
-#include "ra_snap.h"
 
 #define MODNAME "raudp"
 IRX_ID(MODNAME, 15, 0);
@@ -86,14 +115,24 @@ extern struct irx_export_table _exp_raudp;
    gives SMAP). The PC's IP and MAC come from discovery. Own MAC is read
    from the controller registers. All IPs are in network byte order. */
 static u32 ra_src_ip = 0;
+static u32 ra_mask = 0;  /* own netmask; 0 when not given */
+static u32 ra_gw = 0;    /* own gateway; 0 when not given */
+static u32 ra_pc_ip = 0; /* the PC client from the settings; 0 when not set */
 static u32 ra_dst_ip = 0;
+#ifndef RA_MINISTACK
 static u8 ra_dst_mac[6];
+#endif
 
 #define RA_DST_PORT 18194 /* PC client listens here */
 #define RA_SRC_PORT 18195 /* our port: discovery socket and telemetry source */
 
 /* Hold-off after start so the game can finish loading. */
-#define RA_QUIET_US (30 * 1000 * 1000)
+#define RA_QUIET_US      (30 * 1000 * 1000)
+/* Frames waiting in the receive ring during the hold-off before this
+   module reads the ring itself. */
+#define RA_QUIET_BACKLOG 4
+/* Sleep between two looks at whether a gamepad is wanted. */
+#define RA_QUIET_STEP_US (250 * 1000)
 
 /* The EE lands a snapshot every frame, 16.7 ms. Polling four times a
    frame and sending only a new seq catches each one; sleeping a whole
@@ -114,8 +153,8 @@ static u8 ra_dst_mac[6];
 #define RA_HDR_LEN   (RA_ETH_HLEN + RA_IP_HLEN + RA_UDP_HLEN)
 #define RA_FRAME_LEN (RA_HDR_LEN + RA_PAYLOAD)
 
-/* +4: both drivers copy whole words to the FIFO, so up to three bytes
-   past the frame are read. */
+/* +4: the SMAP drivers copy whole words to the FIFO, so up to three
+   bytes past the frame are read. */
 static u8 ra_frame[RA_FRAME_LEN + 4] __attribute__((aligned(16)));
 static u8 *ra_payload = &ra_frame[RA_HDR_LEN];
 
@@ -130,6 +169,14 @@ static int ra_rx_in_game = 1;
    too, but a game RetroAchievements does not know has no watch list and
    therefore no snapshot, and the PC would see a header of zeroes. */
 static char ra_game_id[16] = {0};
+
+/* The image hash of the game's watch list, from the same argument;
+   empty when the list carries none. */
+static char ra_game_hash[RA_HASH_LEN + 1] = {0};
+static char ra_game_mods[3] = "00";
+static char ra_game_proof[RA_HASH_LEN + 1] = {0};
+#define RA_VERSION_MAX 24
+static const char ra_version[] = RA_AGENT_VERSION;
 
 /* Counters reported in every packet. */
 static u32 ra_seq = 0;      /* packets sent or skipped */
@@ -147,10 +194,6 @@ static int ra_sent_any = 0;
    The address arrives as a load argument. */
 static volatile struct ra_snap *ra_snap = NULL;
 
-/* The snapshot ra_send_one() sends: picked by ra_snap_pending() among
-   the slots (see "Slots" in ra_snap.h). NULL sends a header only. */
-static volatile struct ra_snap *ra_cur = NULL;
-
 /* Event buffer in ee_core, written from here over SIF DMA. The address
    arrives in the same load argument, after the snapshot buffer's. 0 when
    ee_core did not give one; events are then dropped. */
@@ -166,7 +209,7 @@ static struct ra_event ra_event __attribute__((aligned(16)));
 static u32 ra_hb_rx = 0;  /* datagrams that reached ra_poll_pc */
 static u32 ra_hb_rau = 0; /* unlock notices among them */
 
-#ifndef RAUDP_MINISTACK
+#ifndef RA_MINISTACK
 /* Discovery socket, kept open for the PC's messages. */
 static int ra_sock = -1;
 #endif
@@ -221,6 +264,7 @@ static struct ra_field ra_fields[] = {
     {"np", 1, 0},
     {"rc", 7, 0},
     {"fc", 7, 0},
+    {"w", 4, 0},
     {"id", 15, 0},
 };
 
@@ -245,6 +289,7 @@ enum ra_field_id {
     RA_F_NP,
     RA_F_RC, /* EE ticks spent reading this snapshot */
     RA_F_FC, /* EE ticks per frame, to read rc as a share of the frame */
+    RA_F_W,  /* memory patches: 0 for no list, else writes made plus one */
     RA_F_ID,
 };
 
@@ -387,39 +432,6 @@ static int ra_fmt_ip(char *dst, u32 ip)
     return pos;
 }
 
-#ifdef RAUDP_MINISTACK
-/* "a.b.c.d" to network byte order in a u32 (a in the low byte), as
-   inet_addr() returns it; 0 on anything else. ee_core always writes the
-   canonical form. The lwIP build keeps inet_addr(). */
-static u32 ra_parse_ip(const char *s)
-{
-    u32 ip = 0, part = 0;
-    int dots = 0, digits = 0;
-
-    for (;; s++) {
-        if (*s >= '0' && *s <= '9') {
-            part = part * 10 + (u32)(*s - '0');
-            if (part > 255 || ++digits > 3)
-                return 0;
-        } else if (*s == '.' || *s == '\0') {
-            if (digits == 0)
-                return 0;
-            ip |= part << (8 * dots);
-            if (*s == '\0')
-                break;
-            if (++dots > 3)
-                return 0;
-            part = 0;
-            digits = 0;
-        } else {
-            return 0;
-        }
-    }
-
-    return dots == 3 ? ip : 0;
-}
-#endif
-
 /* IPv4 header checksum: one's complement sum of 16-bit words. */
 static u16 ra_ip_checksum(const u8 *hdr, int len)
 {
@@ -452,6 +464,7 @@ static u32 ra_usec_delta(const iop_sys_clock_t *from, const iop_sys_clock_t *to)
 static void ra_frame_init(void)
 {
     USE_SMAP_EMAC3_REGS;
+#ifndef RA_MINISTACK
     u32 mac_hi, mac_lo;
     u16 total_len = RA_IP_HLEN + RA_UDP_HLEN + RA_PAYLOAD;
     u16 udp_len = RA_UDP_HLEN + RA_PAYLOAD;
@@ -459,19 +472,20 @@ static void ra_frame_init(void)
     u8 *e = ra_frame;
     u8 *ip = &ra_frame[RA_ETH_HLEN];
     u8 *udp = &ra_frame[RA_ETH_HLEN + RA_IP_HLEN];
+#endif
     int i;
 
     ra_head_build();
 
+#ifdef RA_MINISTACK
+    /* The ministack fills the Ethernet and IP headers and resolves the
+       MAC; the UDP lengths are set on every send. */
+    udp_packet_init((udp_packet_t *)ra_frame, ra_swap32(ra_dst_ip), RA_DST_PORT);
+#else
     /* Ethernet. Own MAC from the controller, as SMAPGetMACAddress() does. */
     for (i = 0; i < 6; i++)
         e[i] = ra_dst_mac[i];
 
-#ifdef RAUDP_MINISTACK
-    (void)mac_hi;
-    (void)mac_lo;
-    SMAPGetMACAddress(&e[6]);
-#else
     mac_hi = SMAP_EMAC3_GET32(SMAP_R_EMAC3_ADDR_HI);
     mac_lo = SMAP_EMAC3_GET32(SMAP_R_EMAC3_ADDR_LO);
     e[6] = (u8)(mac_hi >> 8);
@@ -480,7 +494,6 @@ static void ra_frame_init(void)
     e[9] = (u8)(mac_lo >> 16);
     e[10] = (u8)(mac_lo >> 8);
     e[11] = (u8)mac_lo;
-#endif
 
     e[12] = 0x08; /* EtherType IPv4 */
     e[13] = 0x00;
@@ -521,6 +534,7 @@ static void ra_frame_init(void)
     udp[5] = (u8)udp_len;
     udp[6] = 0x00;
     udp[7] = 0x00;
+#endif
 
     /* Payload padding. */
     for (i = ra_head_len; i < RA_PAYLOAD - 1; i++)
@@ -559,13 +573,8 @@ static void ra_frame_init(void)
    busy-wait on it. */
 static int ra_tx_busy(void)
 {
-#ifdef RAUDP_MINISTACK
-    /* Not a question for this driver. Neutrino's SMAP runs TX channel 0
-       in multi mode (TXREQ0_MULTI) with a queue of descriptors, where
-       GNP_0 does not drop between frames: asking it skipped every frame,
-       telemetry and control alike, for good. smap_transmit() queues the
-       frame, and when the queue is full it sleeps rather than spins, so
-       the game is not held up either way. */
+#ifdef RA_MINISTACK
+    /* The ministack's driver queues frames and waits for room itself. */
     return 0;
 #else
     USE_SMAP_EMAC3_REGS;
@@ -574,10 +583,24 @@ static int ra_tx_busy(void)
 #endif
 }
 
+#ifdef RA_MINISTACK
+static udp_socket_t *ra_ms_sock = NULL;
+#endif
+
+/* Puts one whole frame on the wire. */
+static int ra_tx(u8 *frame, int len)
+{
+#ifdef RA_MINISTACK
+    return udp_packet_send_ll(ra_ms_sock, (udp_packet_t *)frame, (uint16_t)(len - RA_HDR_LEN), NULL, 0);
+#else
+    return SMAPSendPacket(frame, len);
+#endif
+}
+
 /* ---- Control messages to the PC: down the raw telemetry path, not lwIP,
    which puts nothing on the wire from a running game. Headers copied from
    the telemetry frame, lengths and checksum redone. */
-#define RA_CTL_MAX 64
+#define RA_CTL_MAX 128
 
 static u8 ra_ctl_frame[RA_HDR_LEN + RA_CTL_MAX + 4] __attribute__((aligned(16)));
 
@@ -624,7 +647,7 @@ static void ra_ctl_send(const char *msg, int len)
     udp[6] = 0; /* checksum optional in IPv4, and it covers the old payload */
     udp[7] = 0;
 
-    SMAPSendPacket(ra_ctl_frame, RA_HDR_LEN + len);
+    ra_tx(ra_ctl_frame, RA_HDR_LEN + len);
 }
 
 /* ---- Sending one snapshot ---------------------------------------------- */
@@ -660,6 +683,10 @@ static void ra_copy(u8 *d, const u8 *src, u32 n)
         d[i] = src[i];
 }
 
+/* The snapshot ra_send_one() sends: picked by ra_snap_pending() among
+   the slots (see "Slots" in ra_snap.h). NULL sends a header only. */
+static volatile struct ra_snap *ra_cur = NULL;
+
 static void ra_send_one(void)
 {
     USE_SMAP_REGS;
@@ -667,6 +694,13 @@ static void ra_send_one(void)
     u32 nb = 0, parts = 1, part, sq = 0;
 
     ra_rxq = SMAP_REG8(SMAP_R_RXFIFO_FRAME_CNT);
+
+    /* Game from a share: the snapshot is skipped while received frames
+       are queued for the game's stream. */
+    if (!ra_rx_in_game && ra_rxq != 0) {
+        ra_skip++;
+        return;
+    }
 
     /* Checked once per snapshot, not per part: dropping the last part
        of three would waste the two already sent. Busy means the whole
@@ -713,6 +747,7 @@ static void ra_send_one(void)
                 ra_fmt(&ra_payload[RA_OFF(RA_F_N)], ra_cur->count, 4);
                 ra_fmt(&ra_payload[RA_OFF(RA_F_RC)], ra_cur->read_cycles > 9999999 ? 9999999 : ra_cur->read_cycles, 7);
                 ra_fmt(&ra_payload[RA_OFF(RA_F_FC)], ra_cur->frame_cycles > 9999999 ? 9999999 : ra_cur->frame_cycles, 7);
+                ra_fmt(&ra_payload[RA_OFF(RA_F_W)], ra_cur->pad[0] > 9999 ? 9999 : ra_cur->pad[0], 4);
 
                 ra_id_put((const char *)ra_cur->game_id);
             }
@@ -746,7 +781,7 @@ static void ra_send_one(void)
 
         ra_copy(&ra_payload[ra_head_len], &ra_stage[off], len);
 
-        ret = SMAPSendPacket(ra_frame, RA_FRAME_LEN);
+        ret = ra_tx(ra_frame, RA_FRAME_LEN);
 
         if (ret < 0) {
             ra_fail++;
@@ -788,7 +823,6 @@ static int ra_slot_complete(volatile struct ra_snap *s, u32 *sq)
 /* -1: no snapshot to speak of; 1: one the PC has not seen; 0: sent
    already. Sets ra_cur to the snapshot to send: the one not seen, else
    the newest, for the keep-alive.
-
    With slots, the one not seen is the oldest complete snapshot newer
    than the last sent, so a thread that fell a frame or two behind sends
    them all, in order. The first send of a run takes the newest. */
@@ -800,7 +834,6 @@ static int ra_snap_pending(void)
     ra_cur = ra_snap;
     if (ra_snap == NULL || ra_snap->magic != RA_SNAP_MAGIC)
         return -1;
-
     slots = ra_snap->slots;
     stride = ra_snap->stride;
     if (slots <= 1 || slots > RA_SNAP_SLOTS || (stride & 63) != 0 ||
@@ -821,7 +854,6 @@ static int ra_snap_pending(void)
             next_sq = sq;
         }
     }
-
     if (!ra_sent_any)
         next = latest;
     ra_cur = next != NULL ? next : latest;
@@ -838,104 +870,81 @@ static int ra_snap_pending(void)
 /* Time spent in discovery. Subtracted from the start-up hold-off. */
 static u32 ra_disc_us = 0;
 
-#ifdef RAUDP_MINISTACK
-/* ---- The ministack road ------------------------------------------------
-   One UDP port on ministack carries everything from the PC: the RAO1
-   answer to discovery, then RAU1 and RAR1. The callback runs in the SMAP
-   driver's interrupt thread, between the UDPFS client's packets, so it
-   only copies: the RAO1 sender goes into ra_dst_*, every other message
-   into a small ring this module's thread empties once per period. */
+#ifdef RA_MINISTACK
+/* Messages from the PC, taken by the port handler and handled by the
+   thread. One slot holds one short datagram. */
+#define RA_MS_SLOTS 8
+/* The PC pads its messages to 128 bytes and more; the raw road takes
+   frames up to 256. */
+#define RA_MS_MSG   256
 
-#define RA_MS_SLOTS   4
-#define RA_MS_MSG_MAX 128 /* an unlock notice is a few dozen bytes, padded to 128 */
-
-static udp_socket_t *ra_ms_sock = NULL;
-
-/* Discovery: filled by the callback, read by ra_discover(). */
-static volatile int ra_ms_found = 0;
-static u32 ra_ms_ip = 0;
-static u8 ra_ms_mac[6];
-
-static char ra_ms_msg[RA_MS_SLOTS][RA_MS_MSG_MAX + 1];
-static int ra_ms_len[RA_MS_SLOTS];
-static volatile u32 ra_ms_head = 0; /* written by the callback */
-static volatile u32 ra_ms_tail = 0; /* written by the thread */
-
-/* Read buffer: from frame offset 40, the 4-byte boundary just before the
-   payload at 42 (smap_fifo_read seeks the FIFO, which wants words). */
-static u8 ra_ms_rx[RA_MS_MSG_MAX + 4] __attribute__((aligned(4)));
-
-static int ra_ms_cb(udp_socket_t *sock, void *arg, const uint8_t *hdr, uint16_t hdr_len)
+struct ra_ms_msg
 {
-    int up, n;
-    const char *pay = (const char *)&ra_ms_rx[2];
+    u32 src;
+    int len;
+    char text[RA_MS_MSG];
+};
+
+static struct ra_ms_msg ra_ms_ring[RA_MS_SLOTS];
+static volatile u32 ra_ms_head = 0, ra_ms_tail = 0;
+static u8 ra_ms_buf[RA_MS_MSG + 64] __attribute__((aligned(64)));
+
+static void ra_handle_pc(char *rx, int got);
+
+/* The ministack calls this for every datagram to our port, with the
+   first 44 bytes of the frame. The payload starts at 42; the receive
+   FIFO is read in words, so the read starts at 40. */
+static int ra_ms_rx(udp_socket_t *sock, void *arg, const uint8_t *hdr, uint16_t hdr_len)
+{
+    struct ra_ms_msg *m;
+    int up, i;
 
     (void)sock;
     (void)arg;
-
-    if (hdr_len < RA_HDR_LEN)
-        return -1;
-
+    if (hdr_len < 40)
+        return 0;
     up = (((int)hdr[38] << 8) | hdr[39]) - RA_UDP_HLEN;
-    if (up < 5)
-        return -1;
-    n = up > RA_MS_MSG_MAX ? RA_MS_MSG_MAX : up;
-    smap_fifo_read(40, ra_ms_rx, (u32)((n + 2 + 3) & ~3));
-
-    if (pay[0] != 'R' || pay[1] != 'A' || pay[3] != '1')
+    if (up <= 0 || up >= RA_MS_MSG || ra_ms_head - ra_ms_tail >= RA_MS_SLOTS)
         return 0;
 
-    if (pay[2] == 'O') {
-        if (!ra_ms_found) {
-            int i;
-
-            /* Network byte order in a u32, as ra_dst_ip keeps it. */
-            ra_ms_ip = (u32)hdr[26] | ((u32)hdr[27] << 8) | ((u32)hdr[28] << 16) | ((u32)hdr[29] << 24);
-            for (i = 0; i < 6; i++)
-                ra_ms_mac[i] = hdr[6 + i];
-            ra_ms_found = 1;
-        }
-        return 0;
-    }
-
-    if (ra_ms_head - ra_ms_tail < RA_MS_SLOTS) {
-        u32 k = ra_ms_head % RA_MS_SLOTS;
-        int i;
-
-        for (i = 0; i < n; i++)
-            ra_ms_msg[k][i] = pay[i];
-        ra_ms_msg[k][n] = '\0';
-        ra_ms_len[k] = n;
-        ra_ms_head++;
-    }
-
+    smap_fifo_read(40, ra_ms_buf, (u32)((2 + up + 3) & ~3));
+    m = &ra_ms_ring[ra_ms_head % RA_MS_SLOTS];
+    m->src = (u32)hdr[26] | ((u32)hdr[27] << 8) | ((u32)hdr[28] << 16) | ((u32)hdr[29] << 24);
+    for (i = 0; i < up; i++)
+        m->text[i] = (char)ra_ms_buf[2 + i];
+    m->text[up] = '\0';
+    m->len = up;
+    ra_ms_head++;
     return 0;
 }
 
-/* The RAP1 broadcast as one buffer: ministack's driver copies header and
-   payload to the FIFO separately and the header alone is 42 bytes, which
-   would leave the payload off the word grid. Sent whole instead. */
-static struct
-{
-    eth_header_t eth;
-    ip_header_t ip;
-    udp_header_t udp;
-    u8 payload[48 + 4];
-} __attribute__((packed, aligned(4))) ra_ms_bcast;
+static volatile int ra_ms_answered = 0;
 
-/* Same contract as the lwIP version below: broadcasts "RAP1 <own-ip>
-   <port>", waits for "RAO1", repeats for ever, returns 1 once the PC's
-   IP and MAC are known, 0 only if the port cannot be had. */
+/* Hands the queued messages to ra_handle_pc; "RAO1" marks the PC found
+   and names its address. */
+static void ra_ms_poll(void)
+{
+    while (ra_ms_tail != ra_ms_head) {
+        struct ra_ms_msg *m = &ra_ms_ring[ra_ms_tail % RA_MS_SLOTS];
+
+        if (m->len >= 4 && m->text[0] == 'R' && m->text[1] == 'A' && m->text[2] == 'O' && m->text[3] == '1') {
+            if (!ra_ms_answered && m->src != 0 && m->src != INADDR_BROADCAST)
+                ra_dst_ip = m->src;
+            ra_ms_answered = 1;
+        } else {
+            ra_handle_pc(m->text, m->len);
+        }
+        ra_ms_tail++;
+    }
+}
+
+/* "RAP1 <own-ip> <port>" to the PC from the settings, or to everyone,
+   until the PC answers. Every attempt sets up the frame again, so an
+   ARP that failed is asked again. */
 static int ra_discover(void)
 {
-    char *req = (char *)ra_ms_bcast.payload;
+    char req[48];
     int len, tries = 0, w;
-
-    ra_ms_sock = udp_bind(RA_SRC_PORT, ra_ms_cb, NULL);
-    if (ra_ms_sock == NULL)
-        return 0;
-
-    udp_packet_init((udp_packet_t *)&ra_ms_bcast, 0xFFFFFFFF, RA_DST_PORT);
 
     req[0] = 'R';
     req[1] = 'A';
@@ -949,18 +958,16 @@ static int ra_discover(void)
     req[len] = '\0';
 
     for (;;) {
-        udp_packet_send_ll(ra_ms_sock, (udp_packet_t *)&ra_ms_bcast, (uint16_t)len, NULL, 0);
+        ra_dst_ip = ra_pc_ip != 0 ? ra_pc_ip : INADDR_BROADCAST;
+        ra_frame_init();
+        ra_ctl_send(req, len);
 
         for (w = 0; w < RA_DISC_POLLS; w++) {
             DelayThread(RA_DISC_POLL_US);
             ra_disc_us += RA_DISC_POLL_US;
-
-            if (ra_ms_found && ra_ms_ip != 0 && ra_ms_ip != 0xFFFFFFFF) {
-                int i;
-
-                ra_dst_ip = ra_ms_ip;
-                for (i = 0; i < 6; i++)
-                    ra_dst_mac[i] = ra_ms_mac[i];
+            ra_ms_poll();
+            if (ra_ms_answered) {
+                ra_frame_init();
                 return 1;
             }
         }
@@ -974,7 +981,18 @@ static int ra_discover(void)
     }
 }
 #else
-/* Broadcasts "RAP1 <own-ip> <port>" and waits for "RAO1".
+/* Fills the MAC that frames to ip carry: the PC's own on the local
+   subnet, the gateway's otherwise. Returns 0 while the stack does not
+   know it. */
+static int ra_next_hop_mac(u32 ip, u8 *mac)
+{
+    if (ra_mask != 0 && ra_gw != 0 && (ip & ra_mask) != (ra_src_ip & ra_mask))
+        return etharp_lookup_mac(ra_gw, mac);
+    return etharp_lookup_mac(ip, mac);
+}
+
+/* Broadcasts "RAP1 <own-ip> <port>" and waits for "RAO1". The same
+   request also goes to the PC client from the settings, when set.
 
    Own address is in the text because the PC client may run inside a
    container behind NAT, which rewrites the source address; the client
@@ -986,7 +1004,7 @@ static int ra_discover(void)
    the query repeats, first every second, then every 30 seconds. */
 static int ra_discover(void)
 {
-    struct sockaddr_in me, to, from;
+    struct sockaddr_in me, to, pc, from;
     socklen_t fromlen;
     char req[48], rx[64];
     int s, on = 1, len, tries = 0, w, got;
@@ -1008,6 +1026,9 @@ static int ra_discover(void)
     to.sin_family = AF_INET;
     to.sin_port = htons(RA_DST_PORT);
     to.sin_addr.s_addr = INADDR_BROADCAST;
+    pc.sin_family = AF_INET;
+    pc.sin_port = htons(RA_DST_PORT);
+    pc.sin_addr.s_addr = ra_pc_ip;
 
     req[0] = 'R';
     req[1] = 'A';
@@ -1022,6 +1043,8 @@ static int ra_discover(void)
 
     for (;;) {
         lwip_sendto(s, req, len, 0, (struct sockaddr *)&to, sizeof(to));
+        if (ra_pc_ip != 0)
+            lwip_sendto(s, req, len, 0, (struct sockaddr *)&pc, sizeof(pc));
 
         for (w = 0; w < RA_DISC_POLLS; w++) {
             DelayThread(RA_DISC_POLL_US);
@@ -1037,12 +1060,18 @@ static int ra_discover(void)
                 u32 ip = from.sin_addr.s_addr;
 
                 /* The reply came through the stack, so the stack has
-                   already recorded the sender's IP/MAC pair. An IP
-                   without a MAC is useless: a frame with no destination
-                   would vanish silently. Keep asking in that case. */
-                if (ip != 0 && ip != INADDR_BROADCAST && etharp_lookup_mac(ip, ra_dst_mac)) {
+                   already recorded the sender's IP/MAC pair, or the
+                   gateway's for a PC behind a router. An IP without a
+                   MAC is useless: a frame with no destination would
+                   vanish silently. Keep asking in that case. */
+                if (ip != 0 && ip != INADDR_BROADCAST && ra_next_hop_mac(ip, ra_dst_mac)) {
                     ra_dst_ip = ip;
-                    ra_sock = s; /* kept open: the PC's unlock notices arrive here */
+                    /* Kept open for unlock notices; closed for a game
+                       from a share, which receives none. */
+                    if (ra_rx_in_game)
+                        ra_sock = s;
+                    else
+                        lwip_close(s);
                     return 1;
                 }
             }
@@ -1056,7 +1085,102 @@ static int ra_discover(void)
         }
     }
 }
-#endif /* RAUDP_MINISTACK */
+#endif
+
+/* ---- Network gamepad ---------------------------------------------------
+   The last "RAJ1" state from the PC, kept as the DualShock 2 report the
+   pad emulator hands to the game: buttons active-low, sticks RX RY LX
+   LY, twelve pressures. net_pademu reads it through export 5. */
+#define RA_PAD_LEN         18
+#define RA_PAD_HOLD_TICKS  750 /* 3 s without a state: the PC's pad is gone */
+#define RA_PAD_FRESH_TICKS 125 /* 500 ms without a state releases every button */
+
+static u8 ra_pad[RA_PAD_LEN];
+static volatile int ra_pad_ttl = 0; /* counts down from RA_PAD_HOLD_TICKS */
+static u32 ra_pad_seq = 0;
+
+/* Set by the pad emulator's first read. Until then no gamepad state is
+   taken and the hold-off reads nothing. */
+static volatile int ra_pad_wanted = 0;
+
+/* Set when the loader gave no snapshot buffer: the game has no watch
+   list and this module only serves the gamepad. */
+static int ra_pad_only = 0;
+
+/* Pressure bytes 6..17 in report order, each with its button bit. */
+static const u16 ra_pad_pressure_bit[12] = {
+    0x0020, 0x0080, 0x0010, 0x0040, /* right, left, up, down */
+    0x1000, 0x2000, 0x4000, 0x8000, /* triangle, circle, cross, square */
+    0x0400, 0x0800, 0x0100, 0x0200, /* L1, R1, L2, R2 */
+};
+
+/* "RAJ1 <seq:8> <buttons:4> <lx:2><ly:2><rx:2><ry:2>", hex. Buttons
+   arrive in libpad order with a set bit for a pressed button. The two
+   copies of each datagram (unicast and broadcast) share a seq; the
+   second is dropped. */
+static void ra_pad_take(const char *rx, int got)
+{
+    u8 rep[RA_PAD_LEN];
+    u32 seq, b;
+    int i, state;
+
+    if (got < 27 || !ra_pad_wanted)
+        return;
+
+    seq = ra_hex_at(rx, 5, 8);
+    if (seq == ra_pad_seq && ra_pad_ttl > 0) {
+        ra_pad_ttl = RA_PAD_HOLD_TICKS;
+        return;
+    }
+
+    b = ra_hex_at(rx, 14, 4);
+    rep[0] = (u8)(~b & 0xFF);
+    rep[1] = (u8)((~b >> 8) & 0xFF);
+    rep[2] = (u8)ra_hex_at(rx, 23, 2); /* RX */
+    rep[3] = (u8)ra_hex_at(rx, 25, 2); /* RY */
+    rep[4] = (u8)ra_hex_at(rx, 19, 2); /* LX */
+    rep[5] = (u8)ra_hex_at(rx, 21, 2); /* LY */
+    for (i = 0; i < 12; i++)
+        rep[6 + i] = (b & ra_pad_pressure_bit[i]) ? 0xFF : 0x00;
+
+    CpuSuspendIntr(&state);
+    for (i = 0; i < RA_PAD_LEN; i++)
+        ra_pad[i] = rep[i];
+    ra_pad_seq = seq;
+    ra_pad_ttl = RA_PAD_HOLD_TICKS;
+    CpuResumeIntr(state);
+}
+
+/* Export 5: copies the gamepad state into dst. A neutral pad once the PC
+   has been quiet for RA_PAD_FRESH_TICKS. Returns 2 while the state is
+   fresh, 1 while the PC's pad is quiet but still counted as plugged in,
+   0 when there is none. */
+int ra_pad_read(u8 *dst, int size)
+{
+    int state, fresh, held, i;
+
+    if (size > RA_PAD_LEN)
+        size = RA_PAD_LEN;
+
+    ra_pad_wanted = 1;
+
+    CpuSuspendIntr(&state);
+    held = ra_pad_ttl > 0;
+    fresh = ra_pad_ttl > RA_PAD_HOLD_TICKS - RA_PAD_FRESH_TICKS;
+    for (i = 0; i < size; i++) {
+        if (fresh)
+            dst[i] = ra_pad[i];
+        else if (i < 2)
+            dst[i] = 0xFF;
+        else if (i < 6)
+            dst[i] = 0x80;
+        else
+            dst[i] = 0x00;
+    }
+    CpuResumeIntr(state);
+
+    return fresh ? 2 : held;
+}
 
 /* ---- Messages from the PC ---------------------------------------------- */
 
@@ -1085,6 +1209,12 @@ static void ra_handle_pc(char *rx, int got)
 
     if (rx[0] != 'R' || rx[1] != 'A' || rx[3] != '1' || rx[4] != ' ')
         return;
+
+    if (rx[2] == 'J') {
+        /* "RAJ1": stores the gamepad state; no ack. */
+        ra_pad_take(rx, got);
+        return;
+    }
 
     if (rx[2] == 'R') {
         /* "RAR1": leave the game for the loader. The second copy of the
@@ -1151,22 +1281,13 @@ static void ra_handle_pc(char *rx, int got)
     ra_ctl_send(ack, n);
 }
 
-#ifdef RAUDP_MINISTACK
-/* Messages the ministack callback queued since the last period. */
-static void ra_poll_pc(void)
-{
-    while (ra_ms_tail != ra_ms_head) {
-        u32 k = ra_ms_tail % RA_MS_SLOTS;
-
-        ra_handle_pc(ra_ms_msg[k], ra_ms_len[k]);
-        ra_ms_tail++;
-    }
-}
-#else
 /* The lwIP road: worked at boot, dead in play. Kept for the boot
    window; costs one non-blocking call per period. */
 static void ra_poll_pc(void)
 {
+#ifdef RA_MINISTACK
+    ra_ms_poll();
+#else
     struct sockaddr_in from;
     socklen_t fromlen = sizeof(from);
     char rx[128]; /* an unlock notice is a few dozen bytes */
@@ -1182,6 +1303,7 @@ static void ra_poll_pc(void)
     rx[got] = '\0';
 
     ra_handle_pc(rx, got);
+#endif
 }
 
 /* The raw receive road. Once the game runs, the in-game SMAP driver's
@@ -1194,11 +1316,18 @@ static void ra_poll_pc(void)
    only consumer while a game runs. */
 /* An unlock notice is a frame of about 60 bytes; anything longer is
    not for us and is dropped unread. */
+#ifndef RA_MINISTACK
 static u8 ra_rxfrm[256] __attribute__((aligned(4)));
 static int ra_rx_bdi = 0;
+#endif
 
 static void ra_drain_rx(void)
 {
+#ifdef RA_MINISTACK
+    /* The ministack's driver owns the ring and hands our datagrams to
+       ra_ms_rx. */
+}
+#else
     USE_SMAP_REGS;
     USE_SMAP_RX_BD;
     int budget;
@@ -1254,7 +1383,7 @@ static void ra_drain_rx(void)
         ra_rx_bdi++;
     }
 }
-#endif /* RAUDP_MINISTACK */
+#endif
 
 /* Every ten seconds: "RAH1 <datagrams> <unlocks> 000000 00000000 0".
    No heartbeat means the send path is down; zero datagrams means nothing
@@ -1287,16 +1416,51 @@ static void ra_heartbeat(void)
     ra_ctl_send(hb, n);
 }
 
+/* Every second: "RAI1 <serial> <hash>", the image the game runs from.
+   Nothing without a hash. A build with a proof appends
+   " <mods> <proof> <version>". */
+static void ra_identify(void)
+{
+    char msg[RA_CTL_MAX];
+    int n = 0, i;
+
+    if (ra_game_hash[0] == '\0' || ra_game_id[0] == '\0')
+        return;
+
+    msg[n++] = 'R';
+    msg[n++] = 'A';
+    msg[n++] = 'I';
+    msg[n++] = '1';
+    msg[n++] = ' ';
+    for (i = 0; i < (int)sizeof(ra_game_id) - 1 && ra_game_id[i] != '\0'; i++)
+        msg[n++] = ra_game_id[i];
+    msg[n++] = ' ';
+    for (i = 0; i < RA_HASH_LEN; i++)
+        msg[n++] = ra_game_hash[i];
+    if (ra_game_proof[0] != '\0') {
+        msg[n++] = ' ';
+        msg[n++] = ra_game_mods[0];
+        msg[n++] = ra_game_mods[1];
+        msg[n++] = ' ';
+        for (i = 0; i < RA_HASH_LEN; i++)
+            msg[n++] = ra_game_proof[i];
+        msg[n++] = ' ';
+        for (i = 0; i < RA_VERSION_MAX && ra_version[i] != '\0'; i++)
+            msg[n++] = ra_version[i];
+    }
+    ra_ctl_send(msg, n);
+}
+
 /* 0x68 sits below a game's own IOP threads, which is polite and was
-   enough with OPL's drivers. Games from a UDPFS server keep the IOP far
-   busier: every disc sector arrives as network packets the SMAP thread
+   enough with OPL's drivers. Games over UDPFS keep the IOP far busier:
+   every disc sector arrives as network packets the SMAP thread
    (priority 8) and cdvdman (0x0f) work through, and a game that streams
    (Rayman 2: Revolution) left this thread waiting more than a frame for
    a third of all frames, each one a snapshot the EE overwrote unsent.
    The ministack build runs just below those two instead. Its work per
    frame is one copy and one frame to the controller, well under a
    millisecond, so the game's threads hardly notice. */
-#ifdef RAUDP_MINISTACK
+#ifdef RA_MINISTACK
 #define RA_THREAD_PRIORITY 0x18
 #else
 #define RA_THREAD_PRIORITY 0x68
@@ -1324,6 +1488,31 @@ static int ra_start_thread(void (*entry)(void *), int priority)
 
 /* ---- Thread and module entry ------------------------------------------- */
 
+/* The hold-off after start: nothing is sent. Once the pad emulator has
+   asked for the gamepad, the PC's messages are read: the stack's socket
+   every tick, the ring by hand when frames pile up in it. */
+static void ra_quiet(void)
+{
+    USE_SMAP_REGS;
+    u32 waited;
+
+    for (waited = ra_disc_us; waited < RA_QUIET_US; waited += RA_POLL_US) {
+        if (!ra_pad_wanted) {
+            DelayThread(RA_QUIET_STEP_US);
+            waited += RA_QUIET_STEP_US - RA_POLL_US;
+            continue;
+        }
+        if (ra_rx_in_game) {
+            if (SMAP_REG8(SMAP_R_RXFIFO_FRAME_CNT) >= RA_QUIET_BACKLOG)
+                ra_drain_rx();
+            ra_poll_pc();
+        }
+        if (ra_pad_ttl > 0)
+            ra_pad_ttl--;
+        DelayThread(RA_POLL_US);
+    }
+}
+
 static void ra_thread(void *arg)
 {
     u32 iter = 0;
@@ -1335,12 +1524,11 @@ static void ra_thread(void *arg)
         return; /* no socket: the stack is not up, stay silent */
 
     ra_frame_init();
-
-    if (ra_disc_us < RA_QUIET_US)
-        DelayThread(RA_QUIET_US - ra_disc_us);
+    ra_quiet();
 
     for (;;) {
-        int pending = ra_snap_pending();
+        /* Without a watch list nothing is sent but the heartbeat. */
+        int pending = ra_pad_only ? 0 : ra_snap_pending();
 
         if (pending > 0) {
             int n = 0;
@@ -1353,48 +1541,23 @@ static void ra_thread(void *arg)
         } else if (pending < 0) {
             if (iter % RA_IDLE_TICKS == 0)
                 ra_send_one();
-        } else if (++idle >= RA_KEEPALIVE_TICKS) {
+        } else if (!ra_pad_only && ++idle >= RA_KEEPALIVE_TICKS) {
             ra_send_one();
             idle = 0;
         }
-#ifdef RAUDP_MINISTACK
-        /* ministack drains the controller; only the queue is ours. */
-        if (iter % RA_IDLE_TICKS == 0)
-            ra_poll_pc();
-#else
         if (ra_rx_in_game && iter % RA_IDLE_TICKS == 0) {
             ra_drain_rx();
             ra_poll_pc();
+        } else if (ra_rx_in_game && ra_pad_ttl > 0) {
+            /* While a gamepad is live, reads the ring every tick. */
+            ra_drain_rx();
         }
-#endif
+        if (ra_pad_ttl > 0)
+            ra_pad_ttl--;
+        if (iter % RA_KEEPALIVE_TICKS == 0)
+            ra_identify();
         if (++iter % RA_HEARTBEAT_TICKS == 0)
             ra_heartbeat();
-#ifdef RAUDP_MINISTACK
-        /* Diagnostic, in the field that counted deferred sends (always
-           zero in this build, see ra_tx_busy): the longest time between
-           two passes of this loop, in ms, over the last ten seconds.
-           RA_POLL_US plus the work is about 4; more means this thread
-           waits for the CPU and misses the EE's snapshots. */
-        {
-            static iop_sys_clock_t last;
-            static int have_last = 0;
-            static u32 worst_us = 0;
-            iop_sys_clock_t now;
-
-            GetSystemTime(&now);
-            if (have_last) {
-                u32 d = ra_usec_delta(&last, &now);
-
-                if (d > worst_us)
-                    worst_us = d;
-            }
-            last = now;
-            have_last = 1;
-            ra_skip = worst_us / 1000;
-            if (iter % RA_HEARTBEAT_TICKS == 0)
-                worst_us = 0;
-        }
-#endif
         DelayThread(RA_POLL_US);
     }
 }
@@ -1406,9 +1569,9 @@ int _shutdown(void)
 
 /* Arguments, built by ee_core (iopmgr.c) or rapops under POPS. argv[1]
    is laid out by the RA_ARG_* offsets in ra_snap.h, each field optional
-   from the left. argv[2] is the own IP in dotted form (followed by
-   netmask and gateway, which this module does not need). argv[0] is the
-   module name, inserted by the IOP loader. */
+   from the left. argv[2] to argv[4] are the own IP, netmask and gateway
+   in dotted form. argv[0] is the module name, inserted by the IOP
+   loader. */
 int _start(int argc, char *argv[])
 {
     if (argc >= 2 && argv[1] != NULL) {
@@ -1417,12 +1580,36 @@ int _start(int argc, char *argv[])
         for (len = 0; len < RA_ARG_MAX && argv[1][len] != '\0'; len++)
             ;
 
-        if (len >= RA_ARG_SNAP + 8)
+        if (len >= RA_ARG_SNAP + 8) {
             ra_snap = (volatile struct ra_snap *)ra_hex_at(argv[1], RA_ARG_SNAP, 8);
+            ra_pad_only = ra_snap == NULL;
+        }
         if (len >= RA_ARG_EVENT + 8 && argv[1][RA_ARG_EVENT - 1] == ',')
             ra_ee_event = ra_hex_at(argv[1], RA_ARG_EVENT, 8);
         if (len >= RA_ARG_RX + 1 && argv[1][RA_ARG_RX - 1] == ',')
             ra_rx_in_game = argv[1][RA_ARG_RX] != '0';
+        if (len >= RA_ARG_PC + 8 && argv[1][RA_ARG_PC - 1] == ',')
+            ra_pc_ip = htonl(ra_hex_at(argv[1], RA_ARG_PC, 8));
+        if (len >= RA_ARG_HASH + RA_HASH_LEN && argv[1][RA_ARG_HASH - 1] == ',') {
+            int i, zeros = 0;
+
+            for (i = 0; i < RA_HASH_LEN; i++) {
+                ra_game_hash[i] = argv[1][RA_ARG_HASH + i];
+                zeros += ra_game_hash[i] == '0';
+            }
+            ra_game_hash[zeros == RA_HASH_LEN ? 0 : RA_HASH_LEN] = '\0';
+        }
+        if (len >= RA_ARG_PROOF + RA_HASH_LEN && argv[1][RA_ARG_PROOF - 1] == ',') {
+            int i, zeros = 0;
+
+            ra_game_mods[0] = argv[1][RA_ARG_MODS];
+            ra_game_mods[1] = argv[1][RA_ARG_MODS + 1];
+            for (i = 0; i < RA_HASH_LEN; i++) {
+                ra_game_proof[i] = argv[1][RA_ARG_PROOF + i];
+                zeros += ra_game_proof[i] == '0';
+            }
+            ra_game_proof[zeros == RA_HASH_LEN ? 0 : RA_HASH_LEN] = '\0';
+        }
         if (len >= RA_ARG_ID + 1 && argv[1][RA_ARG_ID - 1] == ',') {
             int i;
 
@@ -1433,16 +1620,24 @@ int _start(int argc, char *argv[])
     }
 
     if (argc >= 3 && argv[2] != NULL)
-#ifdef RAUDP_MINISTACK
-        ra_src_ip = ra_parse_ip(argv[2]);
-#else
         ra_src_ip = inet_addr(argv[2]);
-#endif
+    if (argc >= 5 && argv[3] != NULL && argv[4] != NULL) {
+        ra_mask = inet_addr(argv[3]);
+        ra_gw = inet_addr(argv[4]);
+    }
+    if (ra_pc_ip == INADDR_BROADCAST)
+        ra_pc_ip = 0;
 
     /* Without an own address there is nothing to put in the discovery
        request or the IP header. Staying silent beats sending garbage. */
-    if (ra_src_ip == 0 || ra_src_ip == 0xFFFFFFFF)
+    if (ra_src_ip == 0 || ra_src_ip == INADDR_BROADCAST)
         return MODULE_RESIDENT_END;
+
+#ifdef RA_MINISTACK
+    ra_ms_sock = udp_bind(RA_SRC_PORT, ra_ms_rx, NULL);
+    if (ra_ms_sock == NULL)
+        return MODULE_NO_RESIDENT_END;
+#endif
 
     RegisterLibraryEntries(&_exp_raudp);
 

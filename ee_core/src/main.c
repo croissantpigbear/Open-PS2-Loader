@@ -60,6 +60,8 @@ static int eecoreInit(int argc, char **argv)
         config->GameMode = MMCE_MODE;
     else if (!_strncmp(config->GameModeDesc, "BDM_UDP_MODE", 12))
         config->GameMode = BDM_UDP_MODE;
+    else if (!_strncmp(config->GameModeDesc, "UDPFS_MODE", 10))
+        config->GameMode = UDPFS_MODE;
     DPRINTF("Game Mode = %d %s\n", config->GameMode, config->GameModeDesc);
 
     EnableDebug = config->EnableDebug;

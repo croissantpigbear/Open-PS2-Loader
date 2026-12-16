@@ -76,7 +76,7 @@ endif
 
 FRONTEND_OBJS = pad.o xparam.o fntsys.o renderman.o menusys.o OSDHistory.o system.o lang.o lang_internal.o config.o hdd.o dialogs.o \
 		dia.o ioman.o texcache.o themes.o supportbase.o bdmsupport.o ethsupport.o hddsupport.o zso.o lz4.o \
-		appsupport.o discsupport.o mmcesupport.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o rawatch.o rahash.o md5.o ranet.o rabadge.o sound.o ps2cnf.o
+		appsupport.o discsupport.o mmcesupport.o gui.o guigame.o vmc_groups.o textures.o opl.o atlas.o nbns.o httpclient.o gsm.o rawatch.o rahash.o md5.o ranet.o rabadge.o rapatch.o pclaunch.o sound.o ps2cnf.o
 
 IOP_OBJS =	iomanx.o filexio.o ps2fs.o usbd.o bdmevent.o \
 		bdm.o bdmfs_fatfs.o usbmass_bd.o iLinkman.o IEEE1394_bd.o mx4sio_bd.o \
@@ -90,17 +90,17 @@ IOP_OBJS =	iomanx.o filexio.o ps2fs.o usbd.o bdmevent.o \
 
 # RetroAchievements telemetry module, loaded in-game after SMBINIT
 IOP_OBJS += raudp.o
+# UDPFS: Neutrino's SMAP driver and ministack, the telemetry module built
+# on that ministack, the reader for a game xeRAbora serves (udpfs_fhi), and
+# the block device for a game from a UDPFS server, in-game and in the menu
+IOP_OBJS += udpfs_smap.o udpfs_ministack.o raudp_ms.o udpfs_fhi.o udpfs_bd.o udpfs_bd_menu.o
 # The same under POPS: written to POPS/ as MODULE_9.IRX at a PS1 launch
 IOP_OBJS += rapops.o
-# UDPFS: games from a PC running Neutrino's udpfs_server. The block device
-# for the menu (over the menu's lwIP), Neutrino's SMAP driver, ministack and
-# block device for the game, and the telemetry sender for that stack.
-IOP_OBJS += udpfs_bd_menu.o udpfs_smap.o udpfs_mstack.o udpfs_bd.o raudp_ms.o
 
 EECORE_OBJS = ee_core.o ioprp.o util.o \
 		udnl.o imgdrv.o eesync.o \
 		bdm_cdvdman.o bdm_ata_cdvdman.o IOPRP_img.o smb_cdvdman.o \
-		hdd_cdvdman.o hdd_hdpro_cdvdman.o mmce_cdvdman.o cdvdfsv.o \
+		hdd_cdvdman.o hdd_hdpro_cdvdman.o mmce_cdvdman.o udpfs_cdvdman.o cdvdfsv.o \
 		ingame_smstcpip.o smap_ingame.o smbman.o smbinit.o
 
 PNG_ASSETS = load0 load1 load2 load3 load4 load5 load6 load7 usb usb_bd ilk_bd \
@@ -165,7 +165,7 @@ else
 endif
 
 ifeq ($(PADEMU),1)
-  IOP_OBJS += bt_pademu.o usb_pademu.o ds34usb.o ds34bt.o libds34usb.a libds34bt.a
+  IOP_OBJS += bt_pademu.o usb_pademu.o net_pademu.o ds34usb.o ds34bt.o libds34usb.a libds34bt.a
   EE_CFLAGS += -DPADEMU
   EE_INCS += -Imodules/ds34bt/ee -Imodules/ds34usb/ee
   PADEMU_FLAGS = PADEMU=1
@@ -225,6 +225,17 @@ endif
 
 # RetroAchievements debug variant. A flag is not a dependency: run
 # "make clean" when switching RA_DEBUG on or off.
+# The key of a release build, from the environment or the command
+# line. A build without one sends no proof.
+ifneq ($(RA_BUILD_KEY),)
+  EE_CFLAGS += -DRA_BUILD_KEY=\"$(RA_BUILD_KEY)\"
+endif
+# The agent's version, sent with the proof. A flag is not a dependency:
+# run "make clean" when it changes.
+ifneq ($(RA_AGENT_VERSION),)
+  EE_CFLAGS += -DRA_AGENT_VERSION=\"$(RA_AGENT_VERSION)\"
+  export RA_AGENT_VERSION
+endif
 ifeq ($(RA_DEBUG),1)
   EE_CFLAGS += -DRA_DEBUG
 endif
@@ -350,12 +361,14 @@ clean:	download_lwNBD
 	$(MAKE) -C modules/debug/udptty-ingame clean
 	echo " -raudp"
 	$(MAKE) -C modules/network/raudp clean
-	$(MAKE) -C modules/network/raudp MS=1 clean
+	$(MAKE) -C modules/network/raudp_ms clean
 	echo " -udpfs"
-	$(MAKE) -C modules/network/udpfs/smap clean
-	$(MAKE) -C modules/network/udpfs/ministack clean
+	$(MAKE) -C modules/network/udpfs_smap clean
+	$(MAKE) -C modules/network/udpfs_ministack clean
+	$(MAKE) -C modules/network/udpfs_fhi clean
 	$(MAKE) -C modules/network/udpfs/udpfs clean
 	$(MAKE) -C modules/network/udpfs/udpfs MENU=1 clean
+	$(MAKE) -C modules/iopcore/cdvdman USE_UDPFS=1 clean
 	echo " -rapops"
 	$(MAKE) -C modules/network/rapops clean
 	$(MAKE) -C modules/network/rapull clean
@@ -368,6 +381,7 @@ clean:	download_lwNBD
 	echo " -pademu"
 	$(MAKE) -C modules/pademu USE_BT=1 clean
 	$(MAKE) -C modules/pademu USE_USB=1 clean
+	$(MAKE) -C modules/pademu USE_NET=1 clean
 	echo "-pc tools"
 	$(MAKE) -C pc clean
 
@@ -483,6 +497,12 @@ modules/iopcore/cdvdman/mmce_cdvdman.irx: modules/iopcore/cdvdman
 	$(MAKE) $(CDVDMAN_PS2LOGO_FLAGS) $(CDVDMAN_DEBUG_FLAGS) USE_MMCE=1 USE_DEV9=1 -C $< all
 
 $(EE_ASM_DIR)mmce_cdvdman.c: modules/iopcore/cdvdman/mmce_cdvdman.irx | $(EE_ASM_DIR)
+	$(BIN2C) $< $@ $(*F)_irx
+
+modules/iopcore/cdvdman/udpfs_cdvdman.irx: modules/iopcore/cdvdman
+	$(MAKE) $(CDVDMAN_PS2LOGO_FLAGS) $(CDVDMAN_DEBUG_FLAGS) USE_UDPFS=1 -C $< all
+
+$(EE_ASM_DIR)udpfs_cdvdman.c: modules/iopcore/cdvdman/udpfs_cdvdman.irx | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ $(*F)_irx
 
 modules/iopcore/cdvdman/smb_cdvdman.irx: modules/iopcore/cdvdman
@@ -619,6 +639,12 @@ modules/pademu/usb_pademu.irx: modules/pademu
 $(EE_ASM_DIR)usb_pademu.c: modules/pademu/usb_pademu.irx
 	$(BIN2C) $< $@ $(*F)_irx
 
+modules/pademu/net_pademu.irx: modules/pademu
+	$(MAKE) -C $< USE_NET=1
+
+$(EE_ASM_DIR)net_pademu.c: modules/pademu/net_pademu.irx
+	$(BIN2C) $< $@ $(*F)_irx
+
 $(EE_ASM_DIR)bdm.c: $(PS2SDK)/iop/irx/bdm.irx | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ $(*F)_irx
 
@@ -688,42 +714,43 @@ modules/network/raudp/raudp.irx: $(RAUDP_DEPS) | modules/network/raudp
 $(EE_ASM_DIR)raudp.c: modules/network/raudp/raudp.irx | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ raudp_irx
 
-# The same sender for UDPFS games: Neutrino's SMAP driver and ministack
-UDPFS_INC_DEPS := $(wildcard modules/network/udpfs/include/*.h)
+# The same module on the UDPFS ministack
+modules/network/raudp_ms/raudp_ms.irx: $(RAUDP_DEPS) modules/network/raudp_ms/imports.lst \
+              modules/network/raudp_ms/Makefile | modules/network/raudp_ms
+	$(MAKE) -C modules/network/raudp_ms rebuild
 
-modules/network/raudp/raudp_ms.irx: $(RAUDP_DEPS) $(UDPFS_INC_DEPS) | modules/network/raudp
-	$(MAKE) -C modules/network/raudp MS=1 clean
-	$(MAKE) -C modules/network/raudp MS=1 all
-
-$(EE_ASM_DIR)raudp_ms.c: modules/network/raudp/raudp_ms.irx | $(EE_ASM_DIR)
+$(EE_ASM_DIR)raudp_ms.c: modules/network/raudp_ms/raudp_ms.irx | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ raudp_ms_irx
 
-# UDPFS (modules/network/udpfs): Neutrino's network modules. Clean, then
-# build, as two steps: "rebuild" runs both at once under -j, and the two
-# udpfs variants share a directory.
-UDPFS_SMAP_DEPS := $(wildcard modules/network/udpfs/smap/*.c) $(wildcard modules/network/udpfs/smap/*.h) \
-                   modules/network/udpfs/smap/imports.lst modules/network/udpfs/smap/exports.tab \
-                   modules/network/udpfs/smap/Makefile $(UDPFS_INC_DEPS)
-UDPFS_MSTACK_DEPS := $(wildcard modules/network/udpfs/ministack/*.c) $(wildcard modules/network/udpfs/ministack/*.h) \
-                     modules/network/udpfs/ministack/imports.lst modules/network/udpfs/ministack/exports.tab \
-                     modules/network/udpfs/ministack/Makefile $(UDPFS_INC_DEPS)
-UDPFS_BD_DEPS := $(wildcard modules/network/udpfs/udpfs/*.c) $(wildcard modules/network/udpfs/udpfs/*.h) \
-                 modules/network/udpfs/udpfs/imports.lst modules/network/udpfs/udpfs/exports.tab \
-                 modules/network/udpfs/udpfs/Makefile $(UDPFS_INC_DEPS)
+# A game read from the PC over UDPFS: driver, UDP stack, reader
+UDPFS_DEPS := $(wildcard modules/network/udpfs_*/src/*.c) $(wildcard modules/network/udpfs_*/src/*.h) \
+              $(wildcard modules/network/udpfs_*/include/*.h)
 
-modules/network/udpfs/smap/smap.irx: $(UDPFS_SMAP_DEPS)
-	$(MAKE) -C modules/network/udpfs/smap clean
-	$(MAKE) -C modules/network/udpfs/smap all
+modules/network/udpfs_smap/udpfs_smap.irx: $(UDPFS_DEPS) | modules/network/udpfs_smap
+	$(MAKE) -C modules/network/udpfs_smap
 
-$(EE_ASM_DIR)udpfs_smap.c: modules/network/udpfs/smap/smap.irx | $(EE_ASM_DIR)
+modules/network/udpfs_ministack/udpfs_ministack.irx: $(UDPFS_DEPS) | modules/network/udpfs_ministack
+	$(MAKE) -C modules/network/udpfs_ministack
+
+modules/network/udpfs_fhi/udpfs_fhi.irx: $(UDPFS_DEPS) | modules/network/udpfs_fhi
+	$(MAKE) -C modules/network/udpfs_fhi
+
+$(EE_ASM_DIR)udpfs_smap.c: modules/network/udpfs_smap/udpfs_smap.irx | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ udpfs_smap_irx
 
-modules/network/udpfs/ministack/ministack.irx: $(UDPFS_MSTACK_DEPS)
-	$(MAKE) -C modules/network/udpfs/ministack clean
-	$(MAKE) -C modules/network/udpfs/ministack all
+$(EE_ASM_DIR)udpfs_ministack.c: modules/network/udpfs_ministack/udpfs_ministack.irx | $(EE_ASM_DIR)
+	$(BIN2C) $< $@ udpfs_ministack_irx
 
-$(EE_ASM_DIR)udpfs_mstack.c: modules/network/udpfs/ministack/ministack.irx | $(EE_ASM_DIR)
-	$(BIN2C) $< $@ udpfs_mstack_irx
+$(EE_ASM_DIR)udpfs_fhi.c: modules/network/udpfs_fhi/udpfs_fhi.irx | $(EE_ASM_DIR)
+	$(BIN2C) $< $@ udpfs_fhi_irx
+
+# A game from a UDPFS server picked in OPL (modules/network/udpfs/udpfs):
+# the block device, in-game on the ministack above and in the menu over
+# lwIP. Clean, then build, as two steps: "rebuild" runs both at once
+# under -j, and the two variants share a directory.
+UDPFS_BD_DEPS := $(wildcard modules/network/udpfs/udpfs/*.c) $(wildcard modules/network/udpfs/udpfs/*.h) \
+                 modules/network/udpfs/udpfs/imports.lst modules/network/udpfs/udpfs/exports.tab \
+                 modules/network/udpfs/udpfs/Makefile $(wildcard modules/network/udpfs/include/*.h) $(UDPFS_DEPS)
 
 modules/network/udpfs/udpfs/udpfs_bd.irx: $(UDPFS_BD_DEPS)
 	$(MAKE) -C modules/network/udpfs/udpfs clean

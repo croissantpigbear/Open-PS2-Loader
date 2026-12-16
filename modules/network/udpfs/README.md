@@ -84,18 +84,20 @@ Neutrino by Rick Gaiser, AFL-3.0 (`LICENSE`), at commit
 
 | Here | Neutrino | In OPL |
 |---|---|---|
-| `smap/` | `iop/smap` | in-game SMAP driver, `udpfs_smap_irx` |
-| `ministack/` | `iop/ministack` | in-game ARP/IPv4/UDP, `udpfs_mstack_irx` |
 | `udpfs/` | `iop/udpfs` (BD variant) | in-game block device, `udpfs_bd_irx`; with `MENU=1` the menu's, `udpfs_bd_menu_irx` |
-| `include/` | the headers the three share | |
+| `include/` | `mprintf.h`, and `udpfs_files.h` for folder mode | |
+
+The SMAP driver and ministack under it are the ones OPL-RA's own UDPFS
+uses (`../udpfs_smap`, `../udpfs_ministack`, also from Neutrino), so one
+copy serves both: a game picked here from a UDPFS server, and a game
+xeRAbora serves and starts (`../udpfs_fhi`). Two fixes from this branch
+went into them, each marked "OPL change": binding a port again takes
+over its slot (the block device rebinds on every reconnect), and a full
+TX queue asks the MAC again for the frames already queued.
 
 Local changes, kept small so they can be compared with upstream:
 
-- **Build.** OPL's `Rules.bin.make` replaces Neutrino's `Rules.make`. The
-  `_retonly` stub moved below the export table in `smap/exports.tab` and
-  `ministack/exports.tab`, which the current `iopfixup` requires.
-- **No udptty in ministack.** It replaces the IOP's TTY device and
-  broadcasts every `printf` to UDP 18194, which is xeRAbora's port.
+- **Build.** OPL's `Rules.bin.make` replaces Neutrino's `Rules.make`.
 - **udprdma.c, three fixes** (each marked "OPL change"; worth sending
   upstream):
   - The ACK check, `(int16_t)((acked - sent) & 0xFFF)`, can never be

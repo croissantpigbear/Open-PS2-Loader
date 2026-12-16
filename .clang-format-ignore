@@ -7,8 +7,6 @@
 ./modules/network/ps2ips-ra/ps2ips.c
 ./modules/network/smbman-ra
 ./modules/usb/usbd-ra
-./modules/network/udpfs/smap
-./modules/network/udpfs/ministack
 ./modules/network/udpfs/include
 ./modules/network/udpfs/udpfs/udprdma.c
 ./modules/network/udpfs/udpfs/udprdma.h

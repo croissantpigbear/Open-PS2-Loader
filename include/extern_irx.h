@@ -77,6 +77,7 @@ IMPORT_BIN2C(mcman_irx);
 IMPORT_BIN2C(mcserv_irx);
 
 IMPORT_BIN2C(mmce_cdvdman_irx);
+IMPORT_BIN2C(udpfs_cdvdman_irx);
 
 IMPORT_BIN2C(mmce_mcemu_irx);
 
@@ -130,13 +131,14 @@ IMPORT_BIN2C(smb_cdvdman_irx);
 IMPORT_BIN2C(smbinit_irx);
 IMPORT_BIN2C(raudp_irx);    // RA: telemetry gateway (bypass)
 IMPORT_BIN2C(rapops_irx);   // RA: the same under POPS, MODULE_9.IRX
-IMPORT_BIN2C(raudp_ms_irx); // RA: the same on Neutrino's SMAP + ministack (UDPFS games)
+IMPORT_BIN2C(raudp_ms_irx); // RA: the same on the UDPFS ministack
 
-// UDPFS: games from a PC running Neutrino's udpfs_server
-IMPORT_BIN2C(udpfs_bd_menu_irx); // menu: the block device over the menu's lwIP
-IMPORT_BIN2C(udpfs_smap_irx);    // in-game: Neutrino SMAP driver
-IMPORT_BIN2C(udpfs_mstack_irx);  // in-game: Neutrino ministack
-IMPORT_BIN2C(udpfs_bd_irx);      // in-game: the block device on ministack
+// UDPFS: Neutrino's network modules (modules/network/udpfs_*)
+IMPORT_BIN2C(udpfs_smap_irx);      // in-game: SMAP driver
+IMPORT_BIN2C(udpfs_ministack_irx); // in-game: ARP, IP and UDP
+IMPORT_BIN2C(udpfs_bd_menu_irx);   // menu: block device for a UDPFS server, over the menu's lwIP
+IMPORT_BIN2C(udpfs_bd_irx);        // in-game: the same on the ministack (BDM_UDP_MODE)
+IMPORT_BIN2C(udpfs_fhi_irx);       // in-game: an image xeRAbora serves (UDPFS_MODE)
 
 IMPORT_BIN2C(smbman_irx);
 
@@ -157,6 +159,7 @@ IMPORT_BIN2C(usbd_irx);
 IMPORT_BIN2C(usbmass_bd_irx);
 
 IMPORT_BIN2C(usb_pademu_irx);
+IMPORT_BIN2C(net_pademu_irx);
 
 IMPORT_BIN2C(xhdd_irx);
 

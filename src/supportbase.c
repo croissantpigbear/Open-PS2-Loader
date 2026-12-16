@@ -7,6 +7,7 @@
 #include "include/rawatch.h"
 #include "include/rahash.h"
 #include "include/ranet.h"
+#include "include/rapatch.h"
 #include "include/ioman.h"
 #include "modules/iopcore/common/cdvd_config.h"
 #include "include/pggsm.h"
@@ -799,13 +800,22 @@ int sbPrepare(base_game_info_t *game, config_set_t *configSet, int size_cdvdman,
         configGetInt(configGame, CONFIG_ITEM_PADEMUSETTINGS, &gPadEmuSettings);
     }
 
+    /* With no pad emulator configured, or one with no port ticked, the
+       network gamepad gets port 1. */
+    if (gRANetPad && (!gEnablePadEmu || ((gPadEmuSettings >> 8) & 0xFF) == 0)) {
+        gEnablePadEmu = 1;
+        gPadEmuSettings = PADEMU_SOURCE_NET | (1 << 8);
+    }
+
     if (configGetInt(configSet, CONFIG_ITEM_PADMACROSOURCE, &gPadMacroSource)) {
         configGetInt(configSet, CONFIG_ITEM_PADMACROSETTINGS, &gPadMacroSettings);
     } else {
         configGetInt(configGame, CONFIG_ITEM_PADMACROSETTINGS, &gPadMacroSettings);
     }
 
-    if (gEnablePadEmu) {
+    /* The network source brings no USB driver of its own, so the game
+       keeps its own. */
+    if (gEnablePadEmu && (gPadEmuSettings & 0xFF) != PADEMU_SOURCE_NET) {
         settings->fakemodule_flags |= FAKE_MODULE_FLAG_USBD;
     }
 #endif
@@ -1042,7 +1052,10 @@ void sbCreateFolders(const char *path, int createDiscImgFolders)
    time. */
 int sbLoadWatchList(const char *path, const char *file)
 {
-    int n = LoadWatchList(path, file);
+    int n;
+
+    raNetPadMenuStop();
+    n = LoadWatchList(path, file);
 
     raLaunchNote("wl-from-device", n, 0);
 
@@ -1059,6 +1072,14 @@ int sbLoadWatchList(const char *path, const char *file)
         raLaunchNetworkUp();
         n = GetWatchCount();
     }
+
+#ifdef PADEMU
+    /* The network gamepad needs the adapter up too, and does not work
+       for a game from a share; without either the real pads stay. */
+    if (gEnablePadEmu && (gPadEmuSettings & 0xFF) == PADEMU_SOURCE_NET &&
+        (strncmp(path, "smb", 3) == 0 || !raLaunchNetPadUsable()))
+        gEnablePadEmu = 0;
+#endif
 
     return n;
 }
@@ -1077,6 +1098,7 @@ static char ra_hash_name[128];
 static char ra_hash_ext[16];
 static char ra_hash_startup[16];
 static int ra_hash_format = -1; /* GAME_FORMAT_USBLD is 0: never default to it */
+static int ra_hash_patches = 0; /* the hash is for the patch list, not for a check */
 
 static void sbHashGameDeferredWorker(void);
 
@@ -1085,11 +1107,12 @@ static void sbHashGameDeferredWorker(void);
    time; the caller tells the user. */
 static volatile int ra_hash_busy = 0;
 
-int sbHashGameDeferred(const char *path, const char *name, const char *ext, const char *startup, int format)
+int sbHashGameDeferred(const char *path, const char *name, const char *ext, const char *startup, int format, int patches)
 {
     if (ra_hash_busy)
         return 0;
     ra_hash_busy = 1;
+    ra_hash_patches = patches;
 
     snprintf(ra_hash_path, sizeof(ra_hash_path), "%s", path ? path : "");
     snprintf(ra_hash_name, sizeof(ra_hash_name), "%s", name ? name : "");
@@ -1130,9 +1153,11 @@ int sbTestPCLinkDeferred(void)
     return 1;
 }
 
+/* Shows the outcome of raAskPC. A failure shows one line and its code,
+   the negated return value; the hash log gets the same code. */
 void raShowAskResult(int q, const char *what, const char *info, const char *info2, const char *hash)
 {
-    char line[96];
+    char line[96], code[24];
 
     if (q == 0) {
         raHashStep("7-list-received");
@@ -1146,16 +1171,14 @@ void raShowAskResult(int q, const char *what, const char *info, const char *info
         raHashStep("7-pc-still-identifying");
         snprintf(line, sizeof(line), "The PC is still identifying the %s", what);
         guiShowRANotice(line, "Try again in a few seconds");
-    } else if (q == -1) {
-        /* No UDP socket, so nothing was ever sent: say that, not that
-           the PC never heard us. */
-        raHashStep("7-no-socket-on-console");
-        guiShowRANotice("The console could not open a network socket",
-                        "Restart the console, or check the ETH device in settings");
     } else {
-        raHashStep("7-pc-did-not-answer");
-        guiShowRANotice("The PC client did not answer",
-                        "Check that xerabora runs, or try 'RA: test PC connection'");
+        snprintf(line, sizeof(line), "7-ask-error %d", -q);
+        raHashStep(line);
+        snprintf(code, sizeof(code), "Error %d", -q);
+        if (q == -2)
+            guiShowRANotice("The PC client did not answer", code);
+        else
+            guiShowRANotice("The check did not finish", code);
     }
 }
 
@@ -1183,6 +1206,13 @@ void sbHashGame(const char *path, const char *name, const char *ext, const char 
         return;
     }
 
+    if (ra_hash_patches && strcasecmp(ext, ".VCD") == 0) {
+        guiShowRANotice("No patches for PS1 games", NULL);
+        raHashSetStepLog(NULL);
+        raHashLogClose();
+        return;
+    }
+
     if (strcasecmp(ext, ".VCD") == 0) {
         char root[64], boot[GAME_STARTUP_MAX + 1];
         int ret;
@@ -1196,7 +1226,7 @@ void sbHashGame(const char *path, const char *name, const char *ext, const char 
 
             raHashLogAdd(name, boot, hash);
             raHashStep("6-asking-pc");
-            q = raAskPC(hash, boot, path, info, sizeof(info), info2, sizeof(info2));
+            q = raAskPC(hash, boot, 0, 0, path, info, sizeof(info), info2, sizeof(info2));
             raShowAskResult(q, "image", info, info2, hash);
         } else {
             snprintf(last_err, sizeof(last_err), "VCD: code %d", ret);
@@ -1238,11 +1268,22 @@ void sbHashGame(const char *path, const char *name, const char *ext, const char 
             raHashLogAdd(name, startup, hash);
             LOG("RA: hash %s = %s\n", startup, hash);
 
+            /* For the patch list: hands the hash over and stops. */
+            if (ra_hash_patches) {
+                raHashStep("6-asking-pc-for-patches");
+                raPatchesOffer(path, startup, hash, raHashLastCrc());
+                raHashSetStepLog(NULL);
+                raHashLogClose();
+                return;
+            }
+
             /* Broadcast to the PC: does it know this image, and what
                should be read every frame. The list is stored next to
-               the game, where the loader picks it up at launch. */
+               the game, where the loader picks it up at launch. The
+               kinds of patch the game already has are asked for again. */
             raHashStep("6-asking-pc");
-            q = raAskPC(hash, startup, path, info, sizeof(info), info2, sizeof(info2));
+            q = raAskPC(hash, startup, raHashLastCrc(), raPatchesStored(path, startup), path,
+                        info, sizeof(info), info2, sizeof(info2));
             raShowAskResult(q, "image", info, info2, hash);
 
             raHashSetStepLog(NULL);

@@ -26,6 +26,7 @@
 #include "include/ioman.h"
 #include "include/md5.h"
 #include "include/rahash.h"
+#include "modules/network/common/ra_snap.h"
 
 /* NEWLIB_PORT_AWARE lifts the #error about calling fileXio directly.
    supportbase.c and hddsupport.c do the same: the calls are deliberate,
@@ -41,6 +42,38 @@
 #define RA_HASH_CHUNK    (64 * 1024)
 
 static char g_chunk[RA_HASH_CHUNK] __attribute__((aligned(64)));
+
+/* XOR of the executable's 32-bit words, gathered while it is hashed.
+   Chunks can end off a word boundary, so up to three bytes carry over;
+   a tail shorter than a word is left out. */
+static unsigned int g_crc = 0;
+static unsigned char g_crc_carry[4];
+static int g_crc_have = 0;
+
+static void crc_start(void)
+{
+    g_crc = 0;
+    g_crc_have = 0;
+}
+
+static void crc_add(const unsigned char *p, int len)
+{
+    int i;
+
+    for (i = 0; i < len; i++) {
+        g_crc_carry[g_crc_have++] = p[i];
+        if (g_crc_have == 4) {
+            g_crc ^= (unsigned int)g_crc_carry[0] | ((unsigned int)g_crc_carry[1] << 8) |
+                     ((unsigned int)g_crc_carry[2] << 16) | ((unsigned int)g_crc_carry[3] << 24);
+            g_crc_have = 0;
+        }
+    }
+}
+
+unsigned int raHashLastCrc(void)
+{
+    return g_crc;
+}
 
 /* Crumbs: where to report each step. Set by the caller. A hang on USB
    is silent, and the return code alone cannot tell mounting from
@@ -349,6 +382,28 @@ static void md5_hex(const md5_byte_t *digest, char *out33)
     out33[32] = '\0';
 }
 
+#ifndef RA_BUILD_KEY
+#define RA_BUILD_KEY ""
+#endif
+
+void raHashProof(const char *serial, const char *hash, int mods, char *out33)
+{
+    static const char key[] = RA_BUILD_KEY;
+    md5_state_t md5;
+    md5_byte_t digest[16];
+    char text[128];
+
+    out33[0] = '\0';
+    if (key[0] == '\0' || hash[0] == '\0')
+        return;
+    snprintf(text, sizeof(text), ":%s:%s:%02x:%s", serial, hash, mods & 0xff, RA_AGENT_VERSION);
+    md5_init(&md5);
+    md5_append(&md5, (const md5_byte_t *)key, (int)strlen(key));
+    md5_append(&md5, (const md5_byte_t *)text, (int)strlen(text));
+    md5_finish(&md5, digest);
+    md5_hex(digest, out33);
+}
+
 /* MD5( name || contents of that file ), the way RetroAchievements does
    it. Shared by the image and the disc. */
 static int hash_boot_exec(const struct ra_src *src, const char *startup, char *out33)
@@ -377,6 +432,7 @@ static int hash_boot_exec(const struct ra_src *src, const char *startup, char *o
 
     off = (long long)elf_lba * ISO_SECTOR;
     left = elf_size;
+    crc_start();
     step("4-reading-elf-directly");
 
     while (left > 0) {
@@ -389,6 +445,7 @@ static int hash_boot_exec(const struct ra_src *src, const char *startup, char *o
         }
 
         md5_append(&md5, (const md5_byte_t *)g_chunk, got);
+        crc_add((const unsigned char *)g_chunk, got);
         off += got;
         left -= (unsigned int)got;
     }
@@ -441,6 +498,7 @@ static int hash_stream(int fd, const char *startup, char *out33)
 
     md5_init(&md5);
     md5_append(&md5, (const md5_byte_t *)startup, (int)strlen(startup));
+    crc_start();
 
     for (;;) {
         int got = read(fd, g_chunk, RA_HASH_CHUNK);
@@ -452,6 +510,7 @@ static int hash_stream(int fd, const char *startup, char *out33)
             break;
 
         md5_append(&md5, (const md5_byte_t *)g_chunk, got);
+        crc_add((const unsigned char *)g_chunk, got);
         total += (unsigned int)got;
 
         if (total > RA_HASH_MAX_EXEC)
@@ -775,6 +834,7 @@ static int hash_psx(const struct ra_src *src, char *boot, int boot_max, char *ou
 
     md5_init(&md5);
     md5_append(&md5, (const md5_byte_t *)boot, (int)strlen(boot));
+    crc_start();
 
     left = size;
     while (left > 0) {

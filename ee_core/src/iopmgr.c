@@ -26,6 +26,10 @@ extern int _iop_reboot_count;
    and can DMA straight into it without touching the SIF command table,
    which the game shares. Zero means the allocation failed. */
 unsigned int ra_snap_iop = 0;
+/* Games over UDPFS: the network belongs to Neutrino's SMAP driver and
+   ministack, and telemetry goes out through raudp_ms on that stack. */
+#define RA_ON_MINISTACK(mode) ((mode) == BDM_UDP_MODE || (mode) == UDPFS_MODE)
+
 unsigned int ra_snap_slots = 1;  /* see "Slots" in ra_snap.h */
 unsigned int ra_snap_stride = 0; /* bytes between slots */
 
@@ -139,9 +143,12 @@ static void ResetIopSpecial(const char *args, unsigned int arglen)
 #endif
 
 #ifdef PADEMU
-#define PADEMU_ARG || config->EnablePadEmuOp
+#define PADEMU_ARG || config->EnablePadEmuOp == 1
+/* The pad emulator reads the gamepad from the network. */
+#define RA_NETPAD  (config->EnablePadEmuOp == 2)
 #else
 #define PADEMU_ARG
+#define RA_NETPAD 0
 #endif
     if (config->GameMode == BDM_USB_MODE PADEMU_ARG) {
         LoadOPLModule(OPL_MODULE_ID_USBD, 0, 11, "thpri=2,3");
@@ -154,7 +161,7 @@ static void ResetIopSpecial(const char *args, unsigned int arglen)
     /* An empty watch list means RetroAchievements knows nothing about
        this game, so there is nothing to read and nothing to send. Load
        none of it: the game gets the IOP it would have got without us. */
-    if (config->raWatchCount > 0) {
+    if (config->raWatchCount > 0 || RA_NETPAD) {
         /* RA disc mode: no OPL cdvdman, hence no built-in DEV9; SMAP
            needs it loaded first. */
         if (config->GameMode == DISC_MODE) {
@@ -162,9 +169,7 @@ static void ResetIopSpecial(const char *args, unsigned int arglen)
             LoadOPLModule(OPL_MODULE_ID_SMSUTILS, 0, 0, NULL);
         }
 
-        /* ETH mode has them already; UDPFS mode has another stack on
-           the NIC and its own telemetry sender (raudp_ms, below). */
-        if (config->GameMode != ETH_MODE && config->GameMode != BDM_UDP_MODE) {
+        if (config->GameMode != ETH_MODE && config->GameMode != BDM_UDP_MODE && config->GameMode != UDPFS_MODE) {
             LoadOPLModule(OPL_MODULE_ID_SMSTCPIP, 0, 0, NULL);
             LoadOPLModule(OPL_MODULE_ID_SMAP, 0, g_ipconfig_len, g_ipconfig);
         }
@@ -209,13 +214,26 @@ static void ResetIopSpecial(const char *args, unsigned int arglen)
                menu had; it answers ARP for it, and the UDPFS server and
                xeRAbora reply to it. udpfs_bd finds the server by broadcast
                and registers the disk before it returns. */
-            char ipArg[3 + 16];
+            char ipArg[3 + sizeof(config->g_ps2_ip)];
 
             _strcpy(ipArg, "ip=");
             _strcpy(&ipArg[3], config->g_ps2_ip);
             LoadOPLModule(OPL_MODULE_ID_UDPFS_SMAP, 0, 0, NULL);
-            LoadOPLModule(OPL_MODULE_ID_UDPFS_MSTACK, 0, strlen(ipArg) + 1, ipArg);
+            LoadOPLModule(OPL_MODULE_ID_UDPFS_MINISTACK, 0, strlen(ipArg) + 1, ipArg);
             LoadOPLModule(OPL_MODULE_ID_UDPFS_BD, 0, 0, NULL);
+            break;
+        }
+        case UDPFS_MODE: {
+            /* The network driver, the UDP stack with the console's own
+               address, and the reader. Each needs the one before it;
+               dev9 comes from cdvdman. */
+            char ipArg[3 + sizeof(config->g_ps2_ip)];
+
+            _strcpy(ipArg, "ip=");
+            _strcpy(&ipArg[3], config->g_ps2_ip);
+            if (LoadOPLModule(OPL_MODULE_ID_UDPFS_SMAP, 0, 0, NULL) > 0 &&
+                LoadOPLModule(OPL_MODULE_ID_UDPFS_MINISTACK, 0, strlen(ipArg) + 1, ipArg) > 0)
+                LoadOPLModule(OPL_MODULE_ID_UDPFS_FHI, 0, 0, NULL);
             break;
         }
     };
@@ -226,32 +244,35 @@ static void ResetIopSpecial(const char *args, unsigned int arglen)
        has not started, and its address is passed as a load argument.
        RA_SNAP_TOTAL covers the header plus the values of the largest
        supported watch list. Skipped with no watch list, as above. */
-    if (config->raWatchCount > 0) {
-        /* Slots sized for this game's snapshot, not the largest
-           possible: its values plus a pair per chain is the most
-           RA_SetupWatchList can end up with. Four if the heap has them,
-           down to one. */
-        unsigned int bound = (unsigned int)config->raSnapBytes;
+    if (config->raWatchCount > 0 || RA_NETPAD) {
+        /* Without a watch list raudp gets no buffer and only serves the
+           gamepad. With one, slots sized for this game's snapshot, not
+           the largest possible: its values plus a pair per chain is the
+           most RA_SetupWatchList can end up with. Four if the heap has
+           them, down to one. */
         void *snap = NULL;
 
-        if (config->raNodeCount > 0 && config->raNodeCount <= RA_NODE_MAX)
-            bound += (unsigned int)config->raNodeCount * RA_NODE_PAIR_BYTES;
-        if (bound > RA_SNAP_MAX_BYTES)
-            bound = RA_SNAP_MAX_BYTES;
-        ra_snap_stride = RA_SNAP_TOTAL_FOR(bound);
-        for (ra_snap_slots = RA_SNAP_SLOTS; ra_snap_slots > 1; ra_snap_slots--) {
-            if ((snap = SifAllocIopHeap(ra_snap_stride * ra_snap_slots)) != NULL)
-                break;
-        }
-        if (snap == NULL) {
-            ra_snap_slots = 1;
-            ra_snap_stride = RA_SNAP_TOTAL;
-            snap = SifAllocIopHeap(RA_SNAP_TOTAL);
+        if (config->raWatchCount > 0) {
+            unsigned int bound = (unsigned int)config->raSnapBytes;
+            if (config->raNodeCount > 0 && config->raNodeCount <= RA_NODE_MAX)
+                bound += (unsigned int)config->raNodeCount * RA_NODE_PAIR_BYTES;
+            if (bound > RA_SNAP_MAX_BYTES)
+                bound = RA_SNAP_MAX_BYTES;
+            ra_snap_stride = RA_SNAP_TOTAL_FOR(bound);
+            for (ra_snap_slots = RA_SNAP_SLOTS; ra_snap_slots > 1; ra_snap_slots--) {
+                if ((snap = SifAllocIopHeap(ra_snap_stride * ra_snap_slots)) != NULL)
+                    break;
+            }
+            if (snap == NULL) {
+                ra_snap_slots = 1;
+                ra_snap_stride = RA_SNAP_TOTAL;
+                snap = SifAllocIopHeap(RA_SNAP_TOTAL);
+            }
         }
 
-        if (snap != NULL) {
+        if (snap != NULL || config->raWatchCount <= 0) {
             /* argv[1] laid out by the RA_ARG_* offsets in ra_snap.h,
-               argv[2] SMAP's ipconfig strings. raudp finds the PC
+               then SMAP's ipconfig strings. raudp finds the PC
                itself. */
             char args[RA_ARG_MAX + 1 + IPCONFIG_MAX_LEN];
             int k, n;
@@ -269,6 +290,20 @@ static void ResetIopSpecial(const char *args, unsigned int arglen)
             args[RA_ARG_RX - 1] = ',';
             args[RA_ARG_RX] = config->GameMode == ETH_MODE ? '0' : '1';
 
+            args[RA_ARG_PC - 1] = ',';
+            ra_hex32(config->raPcIp, &args[RA_ARG_PC]);
+
+            args[RA_ARG_HASH - 1] = ',';
+            for (n = 0; n < RA_HASH_LEN; n++)
+                args[RA_ARG_HASH + n] = config->raHash[0] != '\0' ? config->raHash[n] : '0';
+
+            args[RA_ARG_MODS - 1] = ',';
+            args[RA_ARG_MODS] = "0123456789abcdef"[(config->raMods >> 4) & 15];
+            args[RA_ARG_MODS + 1] = "0123456789abcdef"[config->raMods & 15];
+            args[RA_ARG_PROOF - 1] = ',';
+            for (n = 0; n < RA_HASH_LEN; n++)
+                args[RA_ARG_PROOF + n] = config->raProof[0] != '\0' ? config->raProof[n] : '0';
+
             args[RA_ARG_ID - 1] = ',';
             for (n = 0; n < RA_ARG_ID_MAX && config->GameID[n] != '\0'; n++)
                 args[RA_ARG_ID + n] = config->GameID[n];
@@ -278,10 +313,10 @@ static void ResetIopSpecial(const char *args, unsigned int arglen)
             for (k = 0; k < g_ipconfig_len && k < IPCONFIG_MAX_LEN; k++)
                 args[n + k] = g_ipconfig[k];
 
-            LoadOPLModule(config->GameMode == BDM_UDP_MODE ? OPL_MODULE_ID_RAUDP_MS : OPL_MODULE_ID_RAUDP, 0, n + k, args);
+            LoadOPLModule(RA_ON_MINISTACK(config->GameMode) ? OPL_MODULE_ID_RAUDP_MS : OPL_MODULE_ID_RAUDP, 0, n + k, args);
         } else {
             ra_snap_iop = 0;
-            LoadOPLModule(config->GameMode == BDM_UDP_MODE ? OPL_MODULE_ID_RAUDP_MS : OPL_MODULE_ID_RAUDP, 0, 0, NULL);
+            LoadOPLModule(RA_ON_MINISTACK(config->GameMode) ? OPL_MODULE_ID_RAUDP_MS : OPL_MODULE_ID_RAUDP, 0, 0, NULL);
         }
     }
 }

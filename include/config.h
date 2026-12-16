@@ -79,6 +79,9 @@ enum CONFIG_INDEX {
 #define CONFIG_OPL_EXIT_PATH            "exit_path"
 #define CONFIG_OPL_AUTO_SORT            "autosort"
 #define CONFIG_OPL_RA_BADGE_SUFFIX      "ra_badge_suffix"
+#define CONFIG_OPL_RA_NETPAD            "ra_netpad"
+#define CONFIG_OPL_RA_PCGAMES           "ra_pc_games"
+#define CONFIG_OPL_RA_FLUSH             "ra_flush"
 #define CONFIG_OPL_AUTO_REFRESH         "autorefresh"
 #define CONFIG_OPL_DEFAULT_DEVICE       "default_device"
 #define CONFIG_OPL_ENABLE_WRITE         "enable_delete_rename"
@@ -131,6 +134,7 @@ enum CONFIG_INDEX {
 #define CONFIG_NET_SMB_PASSW          "smb_pass"
 #define CONFIG_NET_SMB_PORT           "smb_port"
 #define CONFIG_NET_NBD_DEFAULT_EXPORT "nbd_default_export"
+#define CONFIG_NET_RA_PC_IP           "ra_pc_ip"
 
 #define CONFIG_KEY_NAME_LEN  32
 #define CONFIG_KEY_VALUE_LEN 256

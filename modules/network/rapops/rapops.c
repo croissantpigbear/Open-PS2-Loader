@@ -58,17 +58,18 @@ static void start_rapull(void *snap)
     u32 *list;
     int n, i;
 
-    if (g_cfg.count == 0 || g_cfg.count > RA_WATCH_MAX || g_cfg.node_count > RA_NODE_MAX)
+    if (g_cfg.count == 0 || g_cfg.count > RA_WATCH_MAX || g_cfg.node_count > RA_NODE_MAX_PS1)
         return;
 
-    list = AllocSysMemory(ALLOC_FIRST, (g_cfg.count + g_cfg.node_count * 2) * sizeof(u32), NULL);
+    list = AllocSysMemory(ALLOC_FIRST, (g_cfg.count + g_cfg.node_count * 3) * sizeof(u32), NULL);
     if (list == NULL)
         return;
     for (i = 0; i < (int)g_cfg.count; i++)
         list[i] = g_cfg.list[i];
     for (i = 0; i < (int)g_cfg.node_count; i++) {
-        list[g_cfg.count + i * 2] = g_cfg.nodes[i].w;
-        list[g_cfg.count + i * 2 + 1] = g_cfg.nodes[i].offset;
+        list[g_cfg.count + i * 3] = g_cfg.nodes[i].w;
+        list[g_cfg.count + i * 3 + 1] = g_cfg.nodes[i].offset;
+        list[g_cfg.count + i * 3 + 2] = g_cfg.nodes[i].scale;
     }
 
     hex32(&args[0], (u32)snap);
@@ -120,6 +121,17 @@ int _start(int argc, char *argv[])
     hex32(&args[RA_ARG_EVENT], 0);
     args[RA_ARG_RX - 1] = ',';
     args[RA_ARG_RX] = '1';
+    args[RA_ARG_PC - 1] = ',';
+    hex32(&args[RA_ARG_PC], g_cfg.pc_ip);
+    args[RA_ARG_HASH - 1] = ',';
+    for (n = 0; n < RA_HASH_LEN; n++)
+        args[RA_ARG_HASH + n] = g_cfg.hash[0] != '\0' ? g_cfg.hash[n] : '0';
+    args[RA_ARG_MODS - 1] = ',';
+    args[RA_ARG_MODS] = '0';
+    args[RA_ARG_MODS + 1] = '0';
+    args[RA_ARG_PROOF - 1] = ',';
+    for (n = 0; n < RA_HASH_LEN; n++)
+        args[RA_ARG_PROOF + n] = '0';
     args[RA_ARG_ID - 1] = ',';
     for (n = 0; n < RA_ARG_ID_MAX && g_cfg.game_id[n] != '\0'; n++)
         args[RA_ARG_ID + n] = g_cfg.game_id[n];

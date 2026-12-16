@@ -21,6 +21,8 @@ int GetWatchBytes(void);
    parent points backwards, so ee_core can resolve them in one pass. */
 struct ra_node *GetNodeList(void);
 int GetNodeCount(void);
+/* The image hash of the list in memory, "" when it carries none. */
+const char *GetWatchHash(void);
 void ClearWatchList(void);
 
 /* Copies the list, its chains and room for the snapshot into a block
@@ -31,7 +33,11 @@ void ClearWatchList(void);
 void *PlaceWatchBlock(void *at);
 /* Where the block put things, NULL without a list. */
 u32 *GetWatchBlockList(void);
-struct ra_node *GetWatchBlockNodes(void);
+u32 *GetWatchBlockNodes(void);
+u32 *GetWatchBlockPatches(void);
+int GetPatchCount(void);
+/* A bit per kind of patch the loaded list carries; 0 without patches. */
+unsigned int GetPatchKinds(void);
 void *GetWatchBlockSnap(void);
 
 #endif

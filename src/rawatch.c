@@ -33,11 +33,18 @@ static int gWatchBytes = 0;
    and everything works as it did, minus the chains. */
 static struct ra_node gNodeList[RA_NODE_MAX];
 static int gNodeCount = 0;
+/* Memory patches, optional: the tail after the hash. */
+static struct ra_patch gPatchList[RA_PATCH_MAX];
+static int gPatchCount = 0;
+static unsigned int gPatchKinds = 0;
 /* Which game's list is in memory. The list can arrive over the network
    (ranet.c) while still in the menu; at launch there is then no reason
    to read the file, which on USB may not even have left the driver's
    cache yet. */
 static char gWatchStartup[16];
+/* The image hash the list in memory was built for; empty when the list
+   carries none. */
+static char gWatchHash[RA_HASH_LEN + 1];
 
 void raWatchListPath(char *out, int sz, const char *prefix, const char *serial)
 {
@@ -147,19 +154,78 @@ static void TakeNodes(const struct ra_node *nodes, unsigned int count)
     LOG("RA: %d pointer chains\n", gNodeCount);
 }
 
+/* Takes the patch list if every entry is one ee_core can run, drops
+   all of it otherwise. A write must land in the game's own memory. */
+static void TakePatches(const struct ra_patch *patches, unsigned int word)
+{
+    unsigned int count = RA_PATCH_FILE_COUNT(word);
+    unsigned int i;
+
+    gPatchCount = 0;
+    gPatchKinds = 0;
+
+    if (patches == NULL || count == 0)
+        return;
+
+    if (count > RA_PATCH_MAX) {
+        LOG("RA: %u patch entries, limit %d; dropping them\n", count, RA_PATCH_MAX);
+        return;
+    }
+
+    for (i = 0; i < count; i++) {
+        unsigned int op = RA_PATCH_OP(patches[i].w);
+        unsigned int addr = RA_PATCH_ADDR(patches[i].w);
+        unsigned int size = op == RA_PATCH_W32 ? 4 : op == RA_PATCH_W8 ? 1 :
+                                                                         2;
+
+        if (op > RA_PATCH_COND) {
+            LOG("RA: patch entry %u has operation %u; dropping the patches\n", i, op);
+            return;
+        }
+
+        if (op == RA_PATCH_COND && RA_PATCH_COND_KIND(patches[i].value) > RA_PATCH_AND) {
+            LOG("RA: patch entry %u has an unknown comparison; dropping the patches\n", i);
+            return;
+        }
+
+        if (addr < 0x00100000 || addr + size > 0x02000000) {
+            LOG("RA: patch entry %u at %08X is outside the game; dropping the patches\n", i, addr);
+            return;
+        }
+    }
+
+    if (patches != gPatchList)
+        memcpy(gPatchList, patches, count * sizeof(struct ra_patch));
+    gPatchCount = (int)count;
+    gPatchKinds = RA_PATCH_FILE_KINDS(word);
+    LOG("RA: %d patch entries, kinds %04X\n", gPatchCount, gPatchKinds);
+}
+
+int GetPatchCount(void)
+{
+    return gPatchCount;
+}
+
+unsigned int GetPatchKinds(void)
+{
+    return gPatchKinds;
+}
+
 /* The list's home while the game runs. ee_core cannot hold it: its 77 KB
    end at 0x96E00 and a game loads its own code right behind, so two
    kilobytes of tables there are enough to stop a game from starting.
    Module storage is the one region below the game that survives the
    launch, because the IOP modules in it are reloaded at every IOP
    reset. The block follows them and is sized to the set: a few hundred
-   bytes for most games, 17 KB at the ceilings.
+   bytes for most games, under 40 KB at the ceilings.
 
    Layout, in words: entries[count], then nodes as (w, offset) pairs,
-   then two scratch words per node for ee_core, then the snapshot
-   buffer on a 64-byte boundary. */
+   then two scratch words per node for ee_core, then one scale per
+   node, then the patches as (w, value) pairs, then the snapshot buffer
+   on a 64-byte boundary. */
 static u32 *gBlockList = NULL;
-static struct ra_node *gBlockNodes = NULL;
+static u32 *gBlockNodes = NULL;
+static u32 *gBlockPatches = NULL;
 static void *gBlockSnap = NULL;
 
 static void *align64(const void *p)
@@ -171,25 +237,39 @@ void *PlaceWatchBlock(void *at)
 {
     u32 *words;
     u8 *snap;
-    int nwords;
+    int nwords, i;
 
     gBlockList = NULL;
     gBlockNodes = NULL;
+    gBlockPatches = NULL;
     gBlockSnap = NULL;
 
     if (gWatchCount <= 0)
         return at;
 
     words = (u32 *)align64(at);
-    nwords = gWatchCount + gNodeCount * 4;
+    nwords = gWatchCount + gNodeCount * 5;
 
     memcpy(words, gWatchList, gWatchCount * sizeof(u32));
     if (gNodeCount > 0) {
-        memcpy(&words[gWatchCount], gNodeList, gNodeCount * sizeof(struct ra_node));
+        u32 *pair = &words[gWatchCount];
+        u32 *scale = &words[gWatchCount + gNodeCount * 4];
+
+        for (i = 0; i < gNodeCount; i++) {
+            pair[i * 2] = gNodeList[i].w;
+            pair[i * 2 + 1] = gNodeList[i].offset;
+            scale[i] = gNodeList[i].scale;
+        }
         memset(&words[gWatchCount + gNodeCount * 2], 0, gNodeCount * 2 * sizeof(u32));
-        gBlockNodes = (struct ra_node *)&words[gWatchCount];
+        gBlockNodes = pair;
     }
     gBlockList = words;
+
+    if (gPatchCount > 0) {
+        memcpy(&words[nwords], gPatchList, gPatchCount * sizeof(struct ra_patch));
+        gBlockPatches = &words[nwords];
+        nwords += gPatchCount * 2;
+    }
 
     snap = (u8 *)align64(&words[nwords]);
     gBlockSnap = snap;
@@ -206,9 +286,14 @@ u32 *GetWatchBlockList(void)
     return gBlockList;
 }
 
-struct ra_node *GetWatchBlockNodes(void)
+u32 *GetWatchBlockNodes(void)
 {
     return gBlockNodes;
+}
+
+u32 *GetWatchBlockPatches(void)
+{
+    return gBlockPatches;
 }
 
 void *GetWatchBlockSnap(void)
@@ -221,7 +306,31 @@ void ClearWatchList(void)
     gWatchCount = 0;
     gWatchBytes = 0;
     gNodeCount = 0;
+    gPatchCount = 0;
+    gPatchKinds = 0;
     gWatchStartup[0] = '\0';
+    gWatchHash[0] = '\0';
+}
+
+/* Keeps the hash when all of it is hex digits. */
+static void TakeHash(const char *hash)
+{
+    int i;
+
+    gWatchHash[0] = '\0';
+    for (i = 0; i < RA_HASH_LEN; i++) {
+        char c = hash[i];
+
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+            return;
+    }
+    memcpy(gWatchHash, hash, RA_HASH_LEN);
+    gWatchHash[RA_HASH_LEN] = '\0';
+}
+
+const char *GetWatchHash(void)
+{
+    return gWatchHash;
 }
 
 /* Debug build only: appends one line per event while a game launches.
@@ -301,14 +410,45 @@ int SetWatchList(const void *data, int len, const char *startup)
         if (left >= (int)sizeof(struct ra_node_file)) {
             const struct ra_node_file *nf = (const struct ra_node_file *)tail;
 
-            if (nf->magic == RA_NODE_MAGIC &&
-                left >= (int)(sizeof(*nf) + nf->count * sizeof(struct ra_node)))
+            if (nf->magic == RA_NODE_MAGIC && nf->count <= RA_NODE_MAX &&
+                left >= (int)(sizeof(*nf) + nf->count * sizeof(struct ra_node))) {
+                int used = (int)(sizeof(*nf) + nf->count * sizeof(struct ra_node));
+
                 TakeNodes((const struct ra_node *)(nf + 1), nf->count);
+                tail += used;
+                left -= used;
+            }
+        }
+
+        /* The image hash closes the list. */
+        if (left >= (int)sizeof(struct ra_hash_file)) {
+            struct ra_hash_file hf;
+
+            memcpy(&hf, tail, sizeof(hf));
+            if (hf.magic == RA_HASH_MAGIC) {
+                TakeHash(hf.hash);
+                tail += sizeof(hf);
+                left -= (int)sizeof(hf);
+            }
+        }
+
+        /* Memory patches follow the hash. */
+        if (left >= (int)sizeof(struct ra_patch_file)) {
+            struct ra_patch_file pf;
+
+            memcpy(&pf, tail, sizeof(pf));
+            unsigned int n = RA_PATCH_FILE_COUNT(pf.count);
+
+            if (pf.magic == RA_PATCH_MAGIC && n <= RA_PATCH_MAX &&
+                left >= (int)(sizeof(pf) + n * sizeof(struct ra_patch))) {
+                memcpy(gPatchList, tail + sizeof(pf), n * sizeof(struct ra_patch));
+                TakePatches(gPatchList, pf.count);
+            }
         }
     }
 
-    LOG("RA: list received over the network: %d entries, %d chains, snapshot %d bytes\n",
-        gWatchCount, gNodeCount, gWatchBytes);
+    LOG("RA: list received over the network: %d entries, %d chains, %d patch entries, snapshot %d bytes\n",
+        gWatchCount, gNodeCount, gPatchCount, gWatchBytes);
 
     return gWatchCount;
 }
@@ -397,20 +537,42 @@ int LoadWatchList(const char *path, const char *startup)
        if anything is wrong. */
     {
         struct ra_node_file nf;
+        struct ra_hash_file hf;
+        int have = read(fd, &nf, sizeof(nf));
 
-        if (read(fd, &nf, sizeof(nf)) == (int)sizeof(nf) && nf.magic == RA_NODE_MAGIC &&
+        if (have == (int)sizeof(nf) && nf.magic == RA_NODE_MAGIC &&
             nf.count > 0 && nf.count <= RA_NODE_MAX) {
             int want = (int)(nf.count * sizeof(struct ra_node));
 
             if (read(fd, gNodeList, want) == want)
                 TakeNodes(gNodeList, nf.count);
+            have = read(fd, &nf, sizeof(nf));
+        }
+
+        /* The image hash closes the file; its first eight bytes are
+           already in nf. */
+        if (have == (int)sizeof(nf) && nf.magic == RA_HASH_MAGIC) {
+            memcpy(&hf, &nf, sizeof(nf));
+            if (read(fd, (char *)&hf + sizeof(nf), sizeof(hf) - sizeof(nf)) == (int)(sizeof(hf) - sizeof(nf)))
+                TakeHash(hf.hash);
+            have = read(fd, &nf, sizeof(nf));
+        }
+
+        /* Memory patches follow the hash; the two headers have the
+           same shape, a magic and a count. */
+        if (have == (int)sizeof(nf) && nf.magic == RA_PATCH_MAGIC &&
+            RA_PATCH_FILE_COUNT(nf.count) > 0 && RA_PATCH_FILE_COUNT(nf.count) <= RA_PATCH_MAX) {
+            int want = (int)(RA_PATCH_FILE_COUNT(nf.count) * sizeof(struct ra_patch));
+
+            if (read(fd, gPatchList, want) == want)
+                TakePatches(gPatchList, nf.count);
         }
     }
 
     close(fd);
 
-    LOG("RA: list loaded: %d entries, %d chains, snapshot %d bytes\n",
-        gWatchCount, gNodeCount, gWatchBytes);
+    LOG("RA: list loaded: %d entries, %d chains, %d patch entries, snapshot %d bytes\n",
+        gWatchCount, gNodeCount, gPatchCount, gWatchBytes);
 
     return gWatchCount;
 }

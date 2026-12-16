@@ -28,6 +28,9 @@
 #include <osd_config.h>
 #include "include/pggsm.h"
 #include "include/xparam.h"
+#include "include/ranet.h"
+#include "include/rahash.h"
+#include "modules/network/common/ra_snap.h"
 
 #ifdef PADEMU
 #include <libds34bt.h>
@@ -394,8 +397,10 @@ void sysExecExit(void)
 #define CORE_IRX_ILINK    0x80
 #define CORE_IRX_MX4SIO   0x100
 #define CORE_IRX_MMCE     0x200
-#define CORE_IRX_UDPFS    0x400 /* Neutrino SMAP + ministack + UDPFS block device */
-#define CORE_IRX_RAUDP_MS 0x800 /* RA telemetry on that stack */
+#define CORE_IRX_UDPFS    0x400  /* Neutrino SMAP + ministack, for either UDPFS mode */
+#define CORE_IRX_RAUDP_MS 0x800  /* RA telemetry on that stack */
+#define CORE_IRX_UDPFS_BD 0x1000 /* a game from a UDPFS server, picked in OPL (BDM_UDP_MODE) */
+#define CORE_IRX_UDPFS_FH 0x2000 /* a game xeRAbora serves and starts (UDPFS_MODE) */
 
 typedef struct
 {
@@ -488,7 +493,9 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
     else if (!strcmp(mode_str, "MMCE_MODE"))
         modules |= CORE_IRX_MMCE;
     else if (!strcmp(mode_str, "BDM_UDP_MODE"))
-        modules |= CORE_IRX_UDPFS;
+        modules |= CORE_IRX_UDPFS | CORE_IRX_UDPFS_BD;
+    else if (!strcmp(mode_str, "UDPFS_MODE"))
+        modules |= CORE_IRX_UDPFS | CORE_IRX_UDPFS_FH;
 
     /* RA: telemetry goes over the network whatever the boot device, so
        the network modules follow the game even off USB. Only when there
@@ -499,14 +506,21 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
        now: every launch leg calls sbLoadWatchList first, and that drops
        the list when the network is unusable, so a game launched without
        telemetry loads exactly what a build without RA would. */
-    if (GetWatchCount() > 0) {
+    {
+        int raudp = GetWatchCount() > 0;
+
+#ifdef PADEMU
+        /* The network gamepad arrives through the same modules. */
+        if (gEnablePadEmu && (gPadEmuSettings & 0xFF) == PADEMU_SOURCE_NET)
+            raudp = 1;
+#endif
         /* UDPFS: the NIC already runs Neutrino's stack for the disc, and
-           OPL's SMAP cannot share it. The telemetry goes out on that stack
-           instead, for about 9 KB rather than 57. */
+           OPL's SMAP cannot share it, so lwIP and its SMAP stay out and
+           telemetry goes out on that stack, for about 9 KB rather than 57. */
+        if (raudp)
+            modules |= (modules & CORE_IRX_UDPFS) ? CORE_IRX_RAUDP_MS : CORE_IRX_ETH;
         if (modules & CORE_IRX_UDPFS)
-            modules |= CORE_IRX_RAUDP_MS;
-        else
-            modules |= CORE_IRX_ETH;
+            modules &= ~(CORE_IRX_ETH | CORE_IRX_SMB);
     }
 
     irxtable = (irxtab_t *)ModuleStorage;
@@ -547,7 +561,7 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
     }
 
 #ifdef PADEMU
-#define PADEMU_ARG || gEnablePadEmu
+#define PADEMU_ARG || (gEnablePadEmu && (gPadEmuSettings & 0xFF) != PADEMU_SOURCE_NET)
 #else
 #define PADEMU_ARG
 #endif
@@ -610,11 +624,18 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
     if (modules & CORE_IRX_UDPFS) {
         irxptr_tab[modcount].info = size_udpfs_smap_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_UDPFS_SMAP);
         irxptr_tab[modcount++].ptr = (void *)&udpfs_smap_irx;
-        irxptr_tab[modcount].info = size_udpfs_mstack_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_UDPFS_MSTACK);
-        irxptr_tab[modcount++].ptr = (void *)&udpfs_mstack_irx;
+        irxptr_tab[modcount].info = size_udpfs_ministack_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_UDPFS_MINISTACK);
+        irxptr_tab[modcount++].ptr = (void *)&udpfs_ministack_irx;
+    }
+    if (modules & CORE_IRX_UDPFS_BD) {
         irxptr_tab[modcount].info = size_udpfs_bd_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_UDPFS_BD);
         irxptr_tab[modcount++].ptr = (void *)&udpfs_bd_irx;
     }
+    if (modules & CORE_IRX_UDPFS_FH) {
+        irxptr_tab[modcount].info = size_udpfs_fhi_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_UDPFS_FHI);
+        irxptr_tab[modcount++].ptr = (void *)&udpfs_fhi_irx;
+    }
+    /* Telemetry, the gamepad export included, on the same stack. */
     if (modules & CORE_IRX_RAUDP_MS) {
         irxptr_tab[modcount].info = size_raudp_ms_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_RAUDP_MS);
         irxptr_tab[modcount++].ptr = (void *)&raudp_ms_irx;
@@ -632,7 +653,10 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
 
 #ifdef PADEMU
     if (gEnablePadEmu) {
-        if (gPadEmuSettings & 0xFF) {
+        if ((gPadEmuSettings & 0xFF) == PADEMU_SOURCE_NET) {
+            irxptr_tab[modcount].info = size_net_pademu_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_PADEMU);
+            irxptr_tab[modcount++].ptr = (void *)&net_pademu_irx;
+        } else if (gPadEmuSettings & 0xFF) {
             irxptr_tab[modcount].info = size_bt_pademu_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_PADEMU);
             irxptr_tab[modcount++].ptr = (void *)&bt_pademu_irx;
         } else {
@@ -1011,7 +1035,11 @@ void sysLaunchLoaderElf(const char *filename, const char *mode_str, int size_cdv
     config->raSnapBytes = GetWatchBytes();
     config->raNodeList = GetWatchBlockNodes();
     config->raNodeCount = GetNodeCount();
+    config->raPatchList = GetWatchBlockPatches();
+    config->raPatchCount = config->raPatchList != NULL ? GetPatchCount() : 0;
     config->raSnapBuf = GetWatchBlockSnap();
+    snprintf(config->raHash, sizeof(config->raHash), "%s", GetWatchHash());
+    config->raPcIp = raNetPCAddr();
 
     /* The last point where the list is still ours: from here it goes
        into ee_core with no feedback. A zero here means the game runs
@@ -1041,7 +1069,9 @@ void sysLaunchLoaderElf(const char *filename, const char *mode_str, int size_cdv
     }
 
 #ifdef PADEMU
-    config->EnablePadEmuOp = gEnablePadEmu;
+    /* 2 tells ee_core the source is the network: no USB driver, and the
+       network modules even without a watch list. */
+    config->EnablePadEmuOp = (gEnablePadEmu && (gPadEmuSettings & 0xFF) == PADEMU_SOURCE_NET) ? 2 : gEnablePadEmu;
     config->PadEmuSettings = (unsigned int)(gPadEmuSettings >> 8);
     config->PadMacroSettings = (unsigned int)(gPadMacroSettings);
 #endif
@@ -1064,6 +1094,10 @@ void sysLaunchLoaderElf(const char *filename, const char *mode_str, int size_cdv
     config->ModStorageEnd = ModuleStorageEnd;
 
     strncpy(config->GameID, filename, CORE_GAME_ID_MAX_LEN);
+
+    config->raFlush = gRAFlush;
+    config->raMods = (config->raPatchCount > 0 ? RA_MOD_PATCHES : 0) | (config->EnableGSMOp ? RA_MOD_GSM : 0);
+    raHashProof(config->GameID, config->raHash, config->raMods, config->raProof);
 
     config->_CompatMask = compatflags;
 

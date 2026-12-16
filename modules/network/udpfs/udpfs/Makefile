@@ -5,7 +5,7 @@
 #                                      the menu's lwIP stack (lwip_mstack.c)
 MENU ?= 0
 
-IOP_INCS += -I. -I../include
+IOP_INCS += -I. -I../include -I../../udpfs_ministack/include -I../../udpfs_smap/include
 # FEATURE_UDPFS_IOMAN builds the core's file calls: the menu's udpfs: device
 # uses them, the game opens files by path in folder mode.
 IOP_CFLAGS += -mno-check-zero-division -DUDPRDMA_MAX_SOCKETS=1 -DFEATURE_UDPFS_BD -DFEATURE_UDPFS_IOMAN

@@ -81,6 +81,9 @@ enum GAME_MODE {
        Neutrino's udpfs_server. The network belongs to Neutrino's SMAP
        driver and ministack for the whole game. */
     BDM_UDP_MODE,
+    /* A game started from the PC over UDPFS. The UDPFS chain owns the
+       network; telemetry goes through its ministack. */
+    UDPFS_MODE,
 };
 
 extern int EnableDebug;

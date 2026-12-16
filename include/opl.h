@@ -102,6 +102,7 @@ extern int ps2_dns[4];
 extern int gETHOpMode; // See ETH_OP_MODES.
 extern int gPCShareAddressIsNetBIOS;
 extern int pc_ip[4];
+extern int ra_pc_ip[4]; // RA: the PC client's address; 0.0.0.0 finds it by broadcast
 extern int gPCPort;
 // Please keep these string lengths in-sync with the limits within CDVDMAN.
 extern char gPCShareNBAddress[17];
@@ -138,6 +139,13 @@ extern int gAutosort;
 /* RA: 0 = "RA " before the game name, 1 = " [RA]" after it, so the
    list stays alphabetical */
 extern int gRABadgeSuffix;
+/* RA: the gamepad of the PC client presses buttons in the menu and in
+   games; experimental, off unless the user turns it on */
+extern int gRANetPad;
+extern int gRAPcGames;
+/* RA: the data cache is written back before every snapshot; off by
+   default */
+extern int gRAFlush;
 extern int gAutoRefresh;
 extern int gEnableNotifications;
 extern int gEnableArt;
@@ -180,6 +188,8 @@ extern int showCfgPopup;
 #ifdef PADEMU
 extern int gEnablePadEmu;
 extern int gPadEmuSettings;
+/* Pad emulator source, the low byte of gPadEmuSettings. */
+#define PADEMU_SOURCE_NET 2
 extern int gPadMacroSource;
 extern int gPadMacroSettings;
 #endif

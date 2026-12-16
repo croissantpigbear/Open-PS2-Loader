@@ -5,6 +5,7 @@
 */
 
 #include "include/opl.h"
+#include "include/ranet.h"
 #include "include/ioman.h"
 #include "include/gui.h"
 #include "include/guigame.h"
@@ -35,6 +36,7 @@
 #include "include/sound.h"
 #include "include/xparam.h"
 #include "include/rabadge.h" /* RA: "tracked game" badge in the list */
+#include "include/rapatch.h" /* RA: the patch list, opened from the frame hook */
 
 // FIXME: We should not need this function.
 //        Use newlib's 'stat' to get GMT time.
@@ -132,6 +134,7 @@ int ps2_dns[4];
 int gETHOpMode; // See ETH_OP_MODES.
 int gPCShareAddressIsNetBIOS;
 int pc_ip[4];
+int ra_pc_ip[4];
 int gPCPort;
 char gPCShareNBAddress[17];
 char gPCShareName[32];
@@ -157,6 +160,9 @@ int gEnableBdmHDD;
 int gEnableUDPFS;
 int gAutosort;
 int gRABadgeSuffix;
+int gRANetPad;
+int gRAPcGames;
+int gRAFlush;
 int gAutoRefresh;
 int gEnableNotifications;
 int gEnableArt;
@@ -754,6 +760,8 @@ static void menuUpdateHook()
 {
     int i;
 
+    raPatchesPoll();
+
     // if timer exceeds some threshold, schedule updates of the available input sources
     frameCounter++;
 
@@ -974,6 +982,9 @@ static void _loadConfig()
             configGetStrCopy(configOPL, CONFIG_OPL_EXIT_PATH, gExitPath, sizeof(gExitPath));
             configGetInt(configOPL, CONFIG_OPL_AUTO_SORT, &gAutosort);
             configGetInt(configOPL, CONFIG_OPL_RA_BADGE_SUFFIX, &gRABadgeSuffix);
+            configGetInt(configOPL, CONFIG_OPL_RA_NETPAD, &gRANetPad);
+            configGetInt(configOPL, CONFIG_OPL_RA_PCGAMES, &gRAPcGames);
+            configGetInt(configOPL, CONFIG_OPL_RA_FLUSH, &gRAFlush);
             configGetInt(configOPL, CONFIG_OPL_AUTO_REFRESH, &gAutoRefresh);
             configGetInt(configOPL, CONFIG_OPL_DEFAULT_DEVICE, &gDefaultDevice);
             configGetInt(configOPL, CONFIG_OPL_ENABLE_WRITE, &gEnableWrite);
@@ -1041,6 +1052,9 @@ static void _loadConfig()
                 sscanf(temp, "%d.%d.%d.%d", &ps2_dns[0], &ps2_dns[1], &ps2_dns[2], &ps2_dns[3]);
 
             configGetStrCopy(configNet, CONFIG_NET_NBD_DEFAULT_EXPORT, gExportName, sizeof(gExportName));
+
+            if (configGetStr(configNet, CONFIG_NET_RA_PC_IP, &temp))
+                sscanf(temp, "%d.%d.%d.%d", &ra_pc_ip[0], &ra_pc_ip[1], &ra_pc_ip[2], &ra_pc_ip[3]);
         }
     }
 
@@ -1151,6 +1165,9 @@ static void _saveConfig()
         configSetStr(configOPL, CONFIG_OPL_EXIT_PATH, gExitPath);
         configSetInt(configOPL, CONFIG_OPL_AUTO_SORT, gAutosort);
         configSetInt(configOPL, CONFIG_OPL_RA_BADGE_SUFFIX, gRABadgeSuffix);
+        configSetInt(configOPL, CONFIG_OPL_RA_NETPAD, gRANetPad);
+        configSetInt(configOPL, CONFIG_OPL_RA_PCGAMES, gRAPcGames);
+        configSetInt(configOPL, CONFIG_OPL_RA_FLUSH, gRAFlush);
         configSetInt(configOPL, CONFIG_OPL_AUTO_REFRESH, gAutoRefresh);
         configSetInt(configOPL, CONFIG_OPL_DEFAULT_DEVICE, gDefaultDevice);
         configSetInt(configOPL, CONFIG_OPL_ENABLE_WRITE, gEnableWrite);
@@ -1209,6 +1226,8 @@ static void _saveConfig()
         configSetStr(configNet, CONFIG_NET_SMB_NB_ADDR, gPCShareNBAddress);
         snprintf(temp, sizeof(temp), "%d.%d.%d.%d", pc_ip[0], pc_ip[1], pc_ip[2], pc_ip[3]);
         configSetStr(configNet, CONFIG_NET_SMB_IP_ADDR, temp);
+        snprintf(temp, sizeof(temp), "%d.%d.%d.%d", ra_pc_ip[0], ra_pc_ip[1], ra_pc_ip[2], ra_pc_ip[3]);
+        configSetStr(configNet, CONFIG_NET_RA_PC_IP, temp);
         configSetInt(configNet, CONFIG_NET_SMB_PORT, gPCPort);
         configSetStr(configNet, CONFIG_NET_SMB_SHARE, gPCShareName);
         configSetStr(configNet, CONFIG_NET_SMB_USER, gPCUserName);
@@ -1775,6 +1794,10 @@ static void setDefaults(void)
     pc_ip[1] = 168;
     pc_ip[2] = 0;
     pc_ip[3] = 2;
+    ra_pc_ip[0] = 0;
+    ra_pc_ip[1] = 0;
+    ra_pc_ip[2] = 0;
+    ra_pc_ip[3] = 0;
     ps2_dns[0] = 192;
     ps2_dns[1] = 168;
     ps2_dns[2] = 0;
@@ -1790,6 +1813,9 @@ static void setDefaults(void)
     gDefaultDevice = APP_MODE;
     gAutosort = 1;
     gRABadgeSuffix = 0;
+    gRANetPad = 0;
+    gRAPcGames = 0;
+    gRAFlush = 0;
     gAutoRefresh = 0;
     gEnableDebug = 0;
     gPS2Logo = 0;
@@ -2134,6 +2160,7 @@ int main(int argc, char *argv[])
 
     // queue deffered init which shuts down the intro screen later
     ioPutRequest(IO_CUSTOM_SIMPLEACTION, &deferredInit);
+    raNetPadMenuStart();
 
     guiIntroLoop();
     guiMainLoop();

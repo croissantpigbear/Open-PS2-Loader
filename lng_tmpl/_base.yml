@@ -720,3 +720,21 @@ gui_strings:
   string: UDPFS Games
 - label: UDPFS_HINT
   string: Games from a PC running udpfs_server. Uses the Network settings.
+- label: RA_PC_IP
+  string: RA client IP
+- label: HINT_RA_PC_IP
+  string: Behind a router, the PC's address; 0.0.0.0 asks by broadcast
+- label: RA_NETPAD
+  string: RA network gamepad (experimental)
+- label: HINT_RA_NETPAD
+  string: Buttons from the xeRAbora PAD tab, in this menu and in games on port 1
+- label: RA_PCGAMES
+  string: RA games from the PC (experimental)
+- label: HINT_RA_PCGAMES
+  string: Starts the games the xeRAbora client sends; the image comes from the PC over the cable
+- label: RA_FLUSH
+  string: RA exact memory read
+- label: HINT_RA_FLUSH
+  string: Writes the data cache to RAM before every RA read; can cost speed
+- label: NETPAD_MODE
+  string: Network (xeRAbora)

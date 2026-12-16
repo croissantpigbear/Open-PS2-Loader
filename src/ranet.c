@@ -10,11 +10,12 @@
   The bypass and hand-built frames belong to the in-game side; nothing
   of that kind is needed here.
 
-  The request is a broadcast: no PC address is stored anywhere, and
-  whoever listens answers.
+  The request is a broadcast, and whoever listens answers. When the
+  network settings name the PC client (ra_pc_ip), the same request also
+  goes there directly.
 
   Protocol, plain text:
-    console -> "RAQ1 <hash32> <serial> <own-ip> <own-port>"
+    console -> "RAQ1 <hash32> <serial> <own-ip> <own-port> <elf-crc>"
     PC      -> "RAA1 OK <bytes> <chunks> [<achievements> <title>]",
                "RAA1 WAIT" or "RAA1 NO"
     console -> "RAG1 <hash32> <chunk-index> <own-ip> <own-port>"
@@ -67,6 +68,7 @@
 #include "include/util.h"
 #include "include/ioman.h"
 #include "include/ranet.h"
+#include "include/rahash.h"
 #include "include/supportbase.h" /* raHashStep: crumbs to the hash log */
 #include "include/ethsupport.h"  /* ethGetNetConfig: own IP for the request */
 #include "include/rawatch.h"     /* SetWatchList: list straight into memory */
@@ -89,6 +91,7 @@
 #define RA_CHUNK         896   /* agreed with the PC; rule 3 in the header */
 #define RA_RECV_MAX      992   /* cap for one recvfrom; rule 3 */
 #define RA_TRY           12    /* attempts per request */
+#define RA_TRY_CHUNK     60    /* attempts per list chunk, after the PC said OK */
 #define RA_POLL_MS       25    /* pause between polls for a reply */
 /* How many times to ask again while the PC answers WAIT, and the pause
    between rounds. Identifying the image is a live request to the
@@ -99,7 +102,9 @@
    not running" stays a fast failure. */
 #define RA_WAIT_ROUNDS   20
 #define RA_WAIT_PAUSE_MS 500
-#define RA_MAX_BYTES     (20 * 1024) /* 4096 entries, 128 chains and the headers */
+#define RA_WAIT_SILENT   4           /* unanswered rounds in a row before giving up on a PC that said WAIT */
+#define RA_NETPAD_WAIT_S 8           /* link and address wait before a launch with the network gamepad */
+#define RA_MAX_BYTES     (33 * 1024) /* 4096 entries, 512 chains, the hash, 1024 patch entries and the headers */
 
 /* Per-call non-blocking receive. The socket is also set non-blocking via
    fcntl (see open_pc_socket), but on the menu's netman lwIP stack that
@@ -121,8 +126,10 @@ static unsigned char g_wl[RA_MAX_BYTES];
 
 /* Waits for a reply, resending the request. Returns the length or -1.
    The socket is non-blocking; SO_RCVTIMEO is not to be trusted on this
-   stack. */
-static int ask(int sock, struct sockaddr_in *to, const char *req, char *out, int outmax)
+   stack. With several targets the attempts take turns; the one that
+   answers moves to to[0] and *nto drops to 1, so later requests are not
+   answered twice. tries is the number of sends before giving up. */
+static int ask(int sock, struct sockaddr_in *to, int *nto, const char *req, char *out, int outmax, int tries)
 {
     int t;
 
@@ -132,17 +139,17 @@ static int ask(int sock, struct sockaddr_in *to, const char *req, char *out, int
     if (asklen > RA_RECV_MAX)
         asklen = RA_RECV_MAX;
 
-    for (t = 0; t < RA_TRY; t++) {
+    for (t = 0; t < tries; t++) {
         struct sockaddr_in from;
         socklen_t fromlen = sizeof(from);
-        int w;
+        int w, k = t % *nto;
 
         /* Drop replies to earlier retransmits: a late one would pass for
            the answer to this request. */
         while (recvfrom(sock, out, asklen, RA_MSG_DONTWAIT, (struct sockaddr *)&from, &fromlen) > 0)
             fromlen = sizeof(from);
 
-        sendto(sock, req, strlen(req), 0, (struct sockaddr *)to, sizeof(*to));
+        sendto(sock, req, strlen(req), 0, (struct sockaddr *)&to[k], sizeof(to[k]));
 
         /* The reply may take a moment, so poll several times before
            resending. */
@@ -151,6 +158,10 @@ static int ask(int sock, struct sockaddr_in *to, const char *req, char *out, int
 
             if (got > 0) {
                 out[got] = '\0';
+                if (*nto > 1) {
+                    to[0] = to[k];
+                    *nto = 1;
+                }
                 return got;
             }
 
@@ -240,24 +251,12 @@ static int open_pc_socket(char *myaddr, int sz, u8 ip[4])
     return sock;
 }
 
-/* A telemetry launch needs the adapter powered and addressed before the
-   game takes over. The in-game DEV9 driver inside cdvdman does not power
-   it up; it expects the menu to have done that. From a share the menu
-   network is always up, but a launch straight from a stored watch list --
-   no image check, no link test this boot -- leaves the adapter off, and
-   not one packet ever reaches the PC. An image check brought the network
-   up as a side effect; this does it on purpose.
-
-   Without a usable network the list is dropped and the game runs
-   untracked: there is nobody to stream to, and the loader then reserves
-   no block behind the modules. */
-void raLaunchNetworkUp(void)
+/* Brings the network up if it is not and says whether it has a link
+   and an address. */
+static int ra_network_usable(void)
 {
     u8 ip[4], mask[4], gw[4];
     int sock, ok;
-
-    if (GetWatchCount() <= 0)
-        return;
 
     sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (sock >= 0) {
@@ -277,7 +276,26 @@ void raLaunchNetworkUp(void)
              (ip[0] | ip[1] | ip[2] | ip[3]) != 0 &&
              (!ps2_ip_use_dhcp || ethGetDHCPStatus() > 0);
 
-    if (!ok) {
+    return ok;
+}
+
+/* A telemetry launch needs the adapter powered and addressed before the
+   game takes over. The in-game DEV9 driver inside cdvdman does not power
+   it up; it expects the menu to have done that. From a share the menu
+   network is always up, but a launch straight from a stored watch list --
+   no image check, no link test this boot -- leaves the adapter off, and
+   not one packet ever reaches the PC. An image check brought the network
+   up as a side effect; this does it on purpose.
+
+   Without a usable network the list is dropped and the game runs
+   untracked: there is nobody to stream to, and the loader then reserves
+   no block behind the modules. */
+void raLaunchNetworkUp(void)
+{
+    if (GetWatchCount() <= 0)
+        return;
+
+    if (!ra_network_usable()) {
         LOG("RA: no usable network, launching without telemetry\n");
         raLaunchNote("wl-no-network", 0, 0);
         ClearWatchList();
@@ -285,22 +303,395 @@ void raLaunchNetworkUp(void)
     }
 }
 
-static void broadcast_target(struct sockaddr_in *to)
+/* The network gamepad's check before a launch: the same test with a
+   short wait, so a console without a cable is held up for seconds. */
+int raLaunchNetPadUsable(void)
 {
-    memset(to, 0, sizeof(*to));
-    to->sin_family = AF_INET;
-    to->sin_port = htons(RA_PORT);
-    to->sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    int ok;
+
+    ethSetWaitSeconds(RA_NETPAD_WAIT_S);
+    ok = ra_network_usable();
+    ethSetWaitSeconds(30);
+
+    return ok;
 }
 
-int raAskPC(const char *hash, const char *serial, const char *savepath,
-            char *info, int infosz, char *info2, int info2sz)
+/* The PC that sent the last launch, first octet on top; stands in for
+   the RA client IP while that setting is empty. */
+static u32 g_launch_pc = 0;
+
+u32 raNetPCAddr(void)
 {
-    struct sockaddr_in to;
-    char req[80];
+    u32 ip = ((u32)ra_pc_ip[0] << 24) | ((u32)ra_pc_ip[1] << 16) | ((u32)ra_pc_ip[2] << 8) | (u32)ra_pc_ip[3];
+
+    return ip != 0 ? ip : g_launch_pc;
+}
+
+/* Fills the places a request goes: the broadcast, and the RA client IP
+   from the network settings when it is set. Returns how many. */
+static int pc_targets(struct sockaddr_in to[2])
+{
+    u32 pc = raNetPCAddr();
+    int n = 0;
+
+    if (pc != 0) {
+        memset(&to[n], 0, sizeof(to[n]));
+        to[n].sin_family = AF_INET;
+        to[n].sin_port = htons(RA_PORT);
+        to[n].sin_addr.s_addr = htonl(pc);
+        n++;
+    }
+
+    memset(&to[n], 0, sizeof(to[n]));
+    to[n].sin_family = AF_INET;
+    to[n].sin_port = htons(RA_PORT);
+    to[n].sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    return n + 1;
+}
+
+/* ---- Network gamepad in the menu ---------------------------------------
+   A thread listens on the port the in-game module uses, so the PC keeps
+   one address for the console, and tells the PC every two seconds that
+   the console is there. The last "RAJ1" state is added to the menu's
+   buttons. */
+#define RA_PAD_PORT        18195
+#define RA_PAD_POLL_MS     16
+#define RA_PAD_HELLO_MS    2000
+#define RA_PAD_RETRY_MS    1000
+#define RA_PAD_FRESH_MS    500
+#define RA_PAD_MENU_WAIT_S 5
+#define RA_PAD_STACK       0x4000
+
+static char g_pad_rx[256] __attribute__((aligned(64)));
+static u8 g_pad_stack[RA_PAD_STACK] __attribute__((aligned(16)));
+static int g_pad_thread = -1;
+static volatile int g_pad_stop = 0;
+static volatile int g_pad_net_tried = 0;
+static volatile int g_pad_closed = 1;
+/* Set while another request needs a socket: the menu stack has few UDP
+   sockets, so the listener closes its own until the request ends. */
+static volatile int g_pad_hold = 0;
+static volatile int g_pad_held = 0;
+static volatile u32 g_pad_buttons = 0;
+static volatile u32 g_pad_seen = 0;
+static u32 g_pad_seq = 0;
+
+/* A launch from the PC: the line, taken by the menu's frame loop, and
+   the answer the listener sends back. */
+static char g_launch_line[256];
+static volatile int g_launch_ready = 0;
+static char g_reply[96];
+static struct sockaddr_in g_reply_to;
+static volatile int g_reply_ready = 0;
+
+extern void *_gp;
+
+static u32 pad_ms(void)
+{
+    return (u32)(clock() / (CLOCKS_PER_SEC / 1000));
+}
+
+static u32 pad_hex(const char *s, int len)
+{
+    u32 v = 0;
+    int i;
+
+    for (i = 0; i < len; i++) {
+        char c = s[i];
+
+        v <<= 4;
+        if (c >= '0' && c <= '9')
+            v |= (u32)(c - '0');
+        else if (c >= 'A' && c <= 'F')
+            v |= (u32)(c - 'A' + 10);
+        else if (c >= 'a' && c <= 'f')
+            v |= (u32)(c - 'a' + 10);
+    }
+
+    return v;
+}
+
+/* Opens the listening socket; -1 while the network is not up. */
+static int pad_menu_open(void)
+{
+    struct sockaddr_in me;
+    int sock, on = 1;
+
+    sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0)
+        return -1;
+
+    setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+
+    memset(&me, 0, sizeof(me));
+    me.sin_family = AF_INET;
+    me.sin_port = htons(RA_PAD_PORT);
+    me.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(sock, (struct sockaddr *)&me, sizeof(me)) < 0) {
+        disconnect(sock);
+        return -1;
+    }
+
+    return sock;
+}
+
+/* "RAJ1 <seq:8> <buttons:4> <lx:2><ly:2><rx:2><ry:2>": keeps the buttons,
+   with the left stick as a direction. */
+static void pad_menu_take(const char *rx, int got)
+{
+    u32 seq, b, lx, ly;
+
+    if (got < 27 || strncmp(rx, "RAJ1 ", 5) != 0)
+        return;
+
+    seq = pad_hex(rx + 5, 8);
+    g_pad_seen = pad_ms();
+    if (seq == g_pad_seq)
+        return;
+    g_pad_seq = seq;
+
+    b = pad_hex(rx + 14, 4);
+    lx = pad_hex(rx + 19, 2);
+    ly = pad_hex(rx + 21, 2);
+    if (lx < 0x40)
+        b |= 0x0080;
+    else if (lx > 0xC0)
+        b |= 0x0020;
+    if (ly < 0x40)
+        b |= 0x0010;
+    else if (ly > 0xC0)
+        b |= 0x0040;
+
+    g_pad_buttons = b;
+}
+
+static void pad_menu_thread(void *arg)
+{
+    struct sockaddr_in to[2], from;
+    const char hello[] = "RAM1 0";
+    u32 last_hello = 0;
+    int sock = -1, i, n, nto, fromlen;
+
+    (void)arg;
+
+    while (!g_pad_stop) {
+        if (g_pad_hold) {
+            if (sock >= 0) {
+                disconnect(sock);
+                sock = -1;
+            }
+            g_pad_closed = 1;
+            g_pad_held = 1;
+            DelayThread(RA_PAD_POLL_MS * 1000);
+            continue;
+        }
+        if (sock < 0) {
+            if (g_pad_net_tried)
+                sock = pad_menu_open();
+            if (sock < 0) {
+                DelayThread(RA_PAD_RETRY_MS * 1000);
+                continue;
+            }
+            g_pad_closed = 0;
+        }
+
+        for (i = 0; i < 4; i++) {
+            fromlen = sizeof(from);
+            n = recvfrom(sock, g_pad_rx, sizeof(g_pad_rx) - 1, RA_MSG_DONTWAIT, (struct sockaddr *)&from, &fromlen);
+            if (n <= 0)
+                break;
+            g_pad_rx[n] = '\0';
+            if (gRAPcGames && n > 5 && strncmp(g_pad_rx, "RAL1 ", 5) == 0) {
+                /* Two copies arrive, unicast and broadcast; one launch. */
+                if (!g_launch_ready) {
+                    snprintf(g_launch_line, sizeof(g_launch_line), "%s", g_pad_rx);
+                    g_reply_to = from;
+                    g_reply_to.sin_port = htons(RA_PORT);
+                    g_launch_pc = ntohl(from.sin_addr.s_addr);
+                    g_launch_ready = 1;
+                }
+                continue;
+            }
+            pad_menu_take(g_pad_rx, n);
+        }
+
+        if (g_reply_ready) {
+            sendto(sock, g_reply, strlen(g_reply), 0, (struct sockaddr *)&g_reply_to, sizeof(g_reply_to));
+            g_reply_ready = 0;
+        }
+
+        if (pad_ms() - last_hello >= RA_PAD_HELLO_MS) {
+            last_hello = pad_ms();
+            nto = pc_targets(to);
+            for (i = 0; i < nto; i++)
+                sendto(sock, hello, sizeof(hello) - 1, 0, (struct sockaddr *)&to[i], sizeof(to[i]));
+        }
+
+        DelayThread(RA_PAD_POLL_MS * 1000);
+    }
+
+    if (sock >= 0)
+        disconnect(sock);
+    g_pad_buttons = 0;
+    g_pad_closed = 1;
+    ExitDeleteThread();
+}
+
+/* Runs on the I/O thread: brings the network up for the menu's gamepad
+   with a short wait, so a console without a cable is held up for seconds. */
+static void pad_menu_up(void)
+{
+    if (!g_pad_stop) {
+        ethSetWaitSeconds(RA_PAD_MENU_WAIT_S);
+        ra_network_usable();
+        ethSetWaitSeconds(30);
+    }
+    g_pad_net_tried = 1;
+}
+
+void raNetPadMenuStart(void)
+{
+    ee_thread_t th;
+
+    if (g_pad_thread >= 0 || !(gRANetPad || gRAPcGames))
+        return;
+
+    memset(&th, 0, sizeof(th));
+    th.func = &pad_menu_thread;
+    th.stack = g_pad_stack;
+    th.stack_size = sizeof(g_pad_stack);
+    th.gp_reg = &_gp;
+    th.initial_priority = 40;
+
+    g_pad_thread = CreateThread(&th);
+    if (g_pad_thread < 0)
+        return;
+    StartThread(g_pad_thread, NULL);
+
+    ioPutRequest(IO_CUSTOM_SIMPLEACTION, &pad_menu_up);
+}
+
+/* Ends the listener before a game starts and waits for its socket to
+   close. */
+void raNetPadMenuStop(void)
+{
+    int i;
+
+    if (g_pad_thread < 0)
+        return;
+
+    g_pad_stop = 1;
+    for (i = 0; i < 100 && !g_pad_closed; i++)
+        DelayThread(10 * 1000);
+}
+
+int raPcLaunchTake(char *line, int size)
+{
+    if (!g_launch_ready)
+        return 0;
+    snprintf(line, size, "%s", g_launch_line);
+    return 1;
+}
+
+void raPcLaunchDone(void)
+{
+    g_launch_ready = 0;
+}
+
+void raPcLaunchReply(const char *text)
+{
+    int i;
+
+    snprintf(g_reply, sizeof(g_reply), "%s", text);
+    g_reply_ready = 1;
+    /* The listener sends it on its next turn. */
+    for (i = 0; i < 50 && g_reply_ready; i++)
+        DelayThread(10 * 1000);
+}
+
+/* The PC's buttons in libpad order, a set bit for a pressed one; 0 once
+   the PC has been quiet for half a second. */
+u32 raNetPadMenuButtons(void)
+{
+    if (!gRANetPad || g_pad_buttons == 0 || pad_ms() - g_pad_seen > RA_PAD_FRESH_MS)
+        return 0;
+
+    return g_pad_buttons;
+}
+
+static int ask_patch_kinds(const char *serial, unsigned int crc, struct ra_patch_kind *out, int max)
+{
+    struct sockaddr_in to[2];
+    char req[96];
+    char myaddr[32];
+    char *line;
+    u8 ip[4];
+    int sock, got, nto, count = 0, n = 0;
+
+    sock = open_pc_socket(myaddr, sizeof(myaddr), ip);
+    if (sock < 0)
+        return -1;
+
+    nto = pc_targets(to);
+
+    snprintf(req, sizeof(req), "RAW1 %s %08X%s", serial, crc, myaddr);
+    got = ask(sock, to, &nto, req, g_rx, sizeof(g_rx), RA_TRY);
+    disconnect(sock);
+    if (got <= 0)
+        return -2;
+
+    if (sscanf(g_rx, "RAW1 OK %d", &count) != 1 || count < 0)
+        return -3;
+
+    line = strchr(g_rx, '\n');
+    {
+        const char *mark = strstr(g_rx, " HARDCORE");
+
+        if (mark != NULL && (line == NULL || mark < line))
+            return -4;
+    }
+
+    /* One kind per line after the first: "<bit> <entries> <name>". */
+    while (line != NULL && n < max && n < count) {
+        int bit = -1, entries = 0, pos = 0;
+        char *end;
+
+        line++;
+        end = strchr(line, '\n');
+        if (end != NULL)
+            *end = '\0';
+
+        /* Cuts the trailing spaces off the line. */
+        {
+            int len = (int)strlen(line);
+
+            while (len > 0 && line[len - 1] == ' ')
+                line[--len] = '\0';
+        }
+
+        if (sscanf(line, "%d %d %n", &bit, &entries, &pos) >= 2 && pos > 0 &&
+            bit >= 0 && bit < RA_PATCH_KINDS_MAX && line[pos] != '\0') {
+            out[n].bit = bit;
+            out[n].entries = entries;
+            snprintf(out[n].name, sizeof(out[n].name), "%s", line + pos);
+            n++;
+        }
+
+        line = end;
+    }
+
+    LOG("RA: the PC has %d kinds of patch for %s\n", n, serial);
+    return n;
+}
+
+static int ask_pc(const char *hash, const char *serial, unsigned int crc, unsigned int kinds, const char *savepath,
+                  char *info, int infosz, char *info2, int info2sz)
+{
+    struct sockaddr_in to[2];
+    char req[112];
     char myaddr[32];
     u8 ip[4];
-    int sock, got;
+    int sock, got, nto;
     int total = 0, chunks = 0, received = 0, i;
 
     if (info != NULL && infosz > 0)
@@ -312,12 +703,14 @@ int raAskPC(const char *hash, const char *serial, const char *savepath,
     if (sock < 0)
         return -1;
 
-    broadcast_target(&to);
+    nto = pc_targets(to);
 
-    snprintf(req, sizeof(req), "RAQ1 %s %s%s", hash, serial, myaddr);
+    /* The request ends with the checksum of the executable and the
+       kinds of patch wanted. */
+    snprintf(req, sizeof(req), "RAQ1 %s %s%s %08X %X", hash, serial, myaddr, crc, kinds);
     LOG("RA: asking the PC about %s\n", hash);
 
-    got = ask(sock, &to, req, g_rx, sizeof(g_rx));
+    got = ask(sock, to, &nto, req, g_rx, sizeof(g_rx), RA_TRY);
     if (got <= 0) {
         LOG("RA: no reply from the PC\n");
         disconnect(sock);
@@ -327,18 +720,26 @@ int raAskPC(const char *hash, const char *serial, const char *savepath,
     /* WAIT means the PC hears us and is asking the RA server about this
        image. Keep asking while it answers that way. */
     {
-        int w;
+        int w, silent = 0;
 
         for (w = 0; w < RA_WAIT_ROUNDS && strncmp(g_rx, "RAA1 WAIT", 9) == 0; w++) {
             LOG("RA: PC is asking the server, waiting (%d)\n", w + 1);
 
             DelayThread(RA_WAIT_PAUSE_MS * 1000);
-            got = ask(sock, &to, req, g_rx, sizeof(g_rx));
-            if (got <= 0) {
+            got = ask(sock, to, &nto, req, g_rx, sizeof(g_rx), RA_TRY);
+            if (got > 0) {
+                silent = 0;
+                continue;
+            }
+
+            /* No reply: gives up after RA_WAIT_SILENT such rounds in a
+               row, otherwise asks again as after WAIT. */
+            if (++silent >= RA_WAIT_SILENT) {
                 LOG("RA: PC went silent while identifying the image\n");
                 disconnect(sock);
                 return -2;
             }
+            snprintf(g_rx, sizeof(g_rx), "RAA1 WAIT");
         }
     }
 
@@ -425,7 +826,7 @@ int raAskPC(const char *hash, const char *serial, const char *savepath,
         /* A reply carrying another chunk's index is a leftover from an
            earlier request: ask again rather than fail. */
         for (attempt = 0; attempt < 3; attempt++) {
-            got = ask(sock, &to, req, g_rx, sizeof(g_rx));
+            got = ask(sock, to, &nto, req, g_rx, sizeof(g_rx), RA_TRY_CHUNK);
             if (got <= 0) {
                 LOG("RA: chunk %d did not arrive\n", i);
                 disconnect(sock);
@@ -519,12 +920,12 @@ int raAskPC(const char *hash, const char *serial, const char *savepath,
     return 0;
 }
 
-/* Link test for the menu: broadcasts every 250 ms for up to three seconds.
+/* Link test for the menu: asks every 250 ms for up to three seconds.
    The reply's source address and the version in its text tell what
    answered; the round trip is measured with clock(). */
-int raNetTestLink(char *line1, int sz1, char *line2, int sz2)
+static int test_link(char *line1, int sz1, char *line2, int sz2)
 {
-    struct sockaddr_in to, from;
+    struct sockaddr_in to[2], from;
     socklen_t fromlen;
     char myaddr[32], req[64];
     /* Rules 1 and 3 from the file header apply here too: a 64-byte
@@ -533,7 +934,7 @@ int raNetTestLink(char *line1, int sz1, char *line2, int sz2)
        path (with its EE-side buffer limit) is never used. */
     static char rx[256] __attribute__((aligned(64)));
     u8 ip[4];
-    int sock, got = 0, found = 0;
+    int sock, got = 0, found = 0, nto, k;
     clock_t t0, deadline;
     unsigned int ms;
 
@@ -553,7 +954,7 @@ int raNetTestLink(char *line1, int sz1, char *line2, int sz2)
         return 0;
     }
 
-    broadcast_target(&to);
+    nto = pc_targets(to);
     snprintf(req, sizeof(req), "RAP1%s", myaddr);
 
     t0 = clock();
@@ -562,7 +963,8 @@ int raNetTestLink(char *line1, int sz1, char *line2, int sz2)
     while (!found && clock() < deadline) {
         int w;
 
-        sendto(sock, req, strlen(req), 0, (struct sockaddr *)&to, sizeof(to));
+        for (k = 0; k < nto; k++)
+            sendto(sock, req, strlen(req), 0, (struct sockaddr *)&to[k], sizeof(to[k]));
 
         for (w = 0; w < 10 && !found; w++) {
             memset(rx, 0, sizeof(rx));
@@ -582,7 +984,11 @@ int raNetTestLink(char *line1, int sz1, char *line2, int sz2)
 
     if (!found) {
         snprintf(line1, sz1, "No PC client answered within 3 seconds");
-        snprintf(line2, sz2, "Console%s. Check that xerabora runs and UDP 18194 is open", myaddr);
+        if (nto > 1)
+            snprintf(line2, sz2, "Console%s, RA client IP %d.%d.%d.%d. Is xerabora running, UDP 18194 open?",
+                     myaddr, ra_pc_ip[0], ra_pc_ip[1], ra_pc_ip[2], ra_pc_ip[3]);
+        else
+            snprintf(line2, sz2, "Console%s. Check that xerabora runs and UDP 18194 is open", myaddr);
         return 0;
     }
 
@@ -599,4 +1005,53 @@ int raNetTestLink(char *line1, int sz1, char *line2, int sz2)
     }
 
     return 1;
+}
+
+/* Closes the menu listener's socket and waits up to a second for it. */
+static void pad_hold(void)
+{
+    int i;
+
+    if (g_pad_thread < 0 || g_pad_stop)
+        return;
+    g_pad_held = 0;
+    g_pad_hold = 1;
+    for (i = 0; i < 100 && !g_pad_held && !g_pad_stop; i++)
+        DelayThread(10 * 1000);
+}
+
+static void pad_release(void)
+{
+    g_pad_hold = 0;
+}
+
+int raAskPatchKinds(const char *serial, unsigned int crc, struct ra_patch_kind *out, int max)
+{
+    int r;
+
+    pad_hold();
+    r = ask_patch_kinds(serial, crc, out, max);
+    pad_release();
+    return r;
+}
+
+int raAskPC(const char *hash, const char *serial, unsigned int crc, unsigned int kinds, const char *savepath,
+            char *info, int infosz, char *info2, int info2sz)
+{
+    int r;
+
+    pad_hold();
+    r = ask_pc(hash, serial, crc, kinds, savepath, info, infosz, info2, info2sz);
+    pad_release();
+    return r;
+}
+
+int raNetTestLink(char *line1, int sz1, char *line2, int sz2)
+{
+    int r;
+
+    pad_hold();
+    r = test_link(line1, sz1, line2, sz2);
+    pad_release();
+    return r;
 }

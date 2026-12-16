@@ -58,8 +58,25 @@ struct EECoreConfig_t
        the same block, with two scratch words per node behind them. */
     void *raNodeList;
     int raNodeCount;
+    /* Memory patches, (w, value) pairs in the same block: writes
+       repeated into the game's memory every frame. */
+    u32 *raPatchList;
+    int raPatchCount;
     /* The snapshot buffer, 64-byte aligned, in the same block. */
     void *raSnapBuf;
+    /* The image hash of the list, 32 hex digits; empty when the list
+       carries none. */
+    char raHash[33];
+    /* The PC client's IP from the network settings, first octet on top;
+       zero when the PC is found by broadcast only. */
+    u32 raPcIp;
+    /* What changes the game besides the loader: RA_MOD_* bits. */
+    int raMods;
+    /* Non-zero: the data cache is written back before every snapshot. */
+    int raFlush;
+    /* The build's proof for this game, 32 hex digits; empty without a
+       build key. */
+    char raProof[33];
 
     void *eeloadCopy;
     void *initUserMemory;

@@ -133,7 +133,7 @@ IMPORT_BIN2C(raudp_irx);    // RA: telemetry gateway (bypass)
 IMPORT_BIN2C(rapops_irx);   // RA: the same under POPS, MODULE_9.IRX
 IMPORT_BIN2C(raudp_ms_irx); // RA: the same on the UDPFS ministack
 
-// UDPFS: Neutrino's network modules (modules/network/udpfs_*)
+// [FORK] UDPFS: Neutrino's network modules (modules/network/udpfs_*)
 IMPORT_BIN2C(udpfs_smap_irx);      // in-game: SMAP driver
 IMPORT_BIN2C(udpfs_ministack_irx); // in-game: ARP, IP and UDP
 IMPORT_BIN2C(udpfs_bd_menu_irx);   // menu: block device for a UDPFS server, over the menu's lwIP

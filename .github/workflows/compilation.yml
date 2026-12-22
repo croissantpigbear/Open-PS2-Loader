@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # EXTRA_FEATURES=1 (in-game screenshots, RTL) leaves ee_core under the
+        # [FORK] EXTRA_FEATURES=1 (in-game screenshots, RTL) leaves ee_core under the
         # 3 KB of stack hacan359's linker check asks for (f786a0f): it does
         # not link on his `ra` branch either. Back in when ee_core fits.
         extra: [EXTRA_FEATURES=0]

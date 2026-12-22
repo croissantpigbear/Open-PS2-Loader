@@ -49,7 +49,7 @@ enum ELEM_ATTRIBUTE_TYPE {
     ELEM_TYPE_LOADING_ICON,
     ELEM_TYPE_BDM_INDEX,
     ELEM_TYPE_GAME_COUNT_TEXT,
-    ELEM_TYPE_COVER_ROW,
+    ELEM_TYPE_COVER_ROW, /* [FORK] */
     ELEM_TYPE_COUNT
 };
 
@@ -79,6 +79,7 @@ static const char *elementsType[ELEM_TYPE_COUNT] = {
     "LoadingIcon",
     "BdmIndex",
     "GameCountText",
+    /* [FORK] */
     "CoverRow"};
 
 // Common functions for Text ////////////////////////////////////////////////////////////////////////////////////////////////
@@ -235,7 +236,7 @@ static void initGameCountText(const char *themePath, config_set_t *themeConfig, 
     mutable_text_t *mutableText = initMutableText(themePath, themeConfig, theme, name, ELEM_TYPE_ATTRIBUTE_TEXT, elem, countStr, NULL, DISPLAY_ALWAYS, SIZING_NONE);
     free(countStr);
 
-    /* initMutableText copies the value at its string length, one byte for
+    /* [FORK] A fix: initMutableText copies the value at its string length, one byte for
        this empty string, while drawGameCountText later writes up to
        `length` bytes into it ("Files found: 155"). That overran the heap,
        and launching a game from the page then hung at "Loading config". */
@@ -1103,7 +1104,7 @@ static void initItemsList(const char *themePath, config_set_t *themeConfig, them
         itemsList->decorator = decorator; // Will be used later (thmValidate)
 
     itemsList->decoratorImage = NULL;
-    itemsList->isCoverRow = 0;
+    itemsList->isCoverRow = 0; /* [FORK] */
 
     elem->extended = itemsList;
     // elem->endElem = &endBasic; does the job
@@ -1111,7 +1112,7 @@ static void initItemsList(const char *themePath, config_set_t *themeConfig, them
     elem->drawElem = &drawItemsList;
 }
 
-/* CoverRow ---------------------------------------------------------------
+/* [FORK] CoverRow --------------------------------------------------------
 
    The covers of the games beside the selected one, side by side: `side`
    covers to the left and as many to the right of the row's centre, each
@@ -1356,7 +1357,7 @@ static int addGUIElem(const char *themePath, config_set_t *themeConfig, theme_t 
                     initItemsList(themePath, themeConfig, theme, elem, name, NULL);
                     theme->appsItemsList = elem;
                 }
-            } else if (!strcmp(elementsType[ELEM_TYPE_COVER_ROW], type)) {
+            } else if (!strcmp(elementsType[ELEM_TYPE_COVER_ROW], type)) { /* [FORK] a games list of another shape */
                 if (!theme->gamesItemsList) {
                     elem = initBasic(themePath, themeConfig, theme, name, ELEM_TYPE_ITEMS_LIST, screenWidth >> 1, 200, ALIGN_CENTER, DIM_UNDEF, DIM_UNDEF, SCALING_RATIO, theme->textColor, theme->fonts[0]);
                     initCoverRow(themePath, themeConfig, theme, elem, name);
@@ -1591,6 +1592,7 @@ static void thmLoad(const char *themePath)
     if (configGetInt(themeConfig, "use_default", &intValue))
         newT->useDefault = intValue;
 
+    /* [FORK] See themes.h. */
     newT->horizontalList = 0;
     if (configGetInt(themeConfig, "horizontal_list", &intValue))
         newT->horizontalList = intValue ? 1 : 0;

@@ -109,6 +109,7 @@ enum CONFIG_INDEX {
 #define CONFIG_OPL_ENABLE_ILINK         "enable_ilink"
 #define CONFIG_OPL_ENABLE_MX4SIO        "enable_mx4sio"
 #define CONFIG_OPL_ENABLE_BDMHDD        "enable_bdm_hdd"
+/* [FORK] UDPFS on, in BDM devices. */
 #define CONFIG_OPL_ENABLE_UDPFS         "enable_udpfs"
 #define CONFIG_OPL_SWAP_SEL_BUTTON      "swap_select_btn"
 #define CONFIG_OPL_PARENTAL_LOCK_PWD    "parental_lock_password"

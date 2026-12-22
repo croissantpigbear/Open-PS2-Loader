@@ -51,7 +51,7 @@ enum OPL_MODULE_ID {
     OPL_MODULE_ID_MMCEDRV,
     OPL_MODULE_ID_MMCEIGR,
 
-    // UDPFS: Neutrino's SMAP driver and ministack, shared by both ways a
+    // [FORK] UDPFS: Neutrino's SMAP driver and ministack, shared by both ways a
     // game comes over UDPFS; the block device for a game picked in OPL
     // from a UDPFS server (BDM_UDP_MODE), the reader for a game started
     // from xeRAbora (UDPFS_MODE); and the telemetry sender on that stack.

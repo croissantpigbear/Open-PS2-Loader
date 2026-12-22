@@ -26,10 +26,12 @@ extern int _iop_reboot_count;
    and can DMA straight into it without touching the SIF command table,
    which the game shares. Zero means the allocation failed. */
 unsigned int ra_snap_iop = 0;
-/* Games over UDPFS: the network belongs to Neutrino's SMAP driver and
+
+/* [FORK] Games over UDPFS: the network belongs to Neutrino's SMAP driver and
    ministack, and telemetry goes out through raudp_ms on that stack. */
 #define RA_ON_MINISTACK(mode) ((mode) == BDM_UDP_MODE || (mode) == UDPFS_MODE)
 
+/* [FORK] Set with ra_snap_iop, for ra.c. */
 unsigned int ra_snap_slots = 1;  /* see "Slots" in ra_snap.h */
 unsigned int ra_snap_stride = 0; /* bytes between slots */
 
@@ -192,6 +194,7 @@ static int ResetIopSpecial(const char *args, unsigned int arglen)
             LoadOPLModule(OPL_MODULE_ID_SMSUTILS, 0, 0, NULL);
         }
 
+        /* [FORK] Not with either UDPFS mode: its own driver has the adapter. */
         if (config->GameMode != ETH_MODE && config->GameMode != BDM_UDP_MODE && config->GameMode != UDPFS_MODE) {
             LoadOPLModule(OPL_MODULE_ID_SMSTCPIP, 0, 0, NULL);
             LoadOPLModule(OPL_MODULE_ID_SMAP, 0, g_ipconfig_len, g_ipconfig);
@@ -231,7 +234,7 @@ static int ResetIopSpecial(const char *args, unsigned int arglen)
             LoadOPLModule(OPL_MODULE_ID_MMCEDRV, 0, 0, NULL);
             break;
         case BDM_UDP_MODE: {
-            /* Neutrino's stack, in import order: SMAP takes DEV9 from
+            /* [FORK] Neutrino's stack, in import order: SMAP takes DEV9 from
                OPL's cdvdman, ministack takes SMAP, the block device takes
                both plus BDM from cdvdman. ministack needs the address the
                menu had; it answers ARP for it, and the UDPFS server and
@@ -269,7 +272,7 @@ static int ResetIopSpecial(const char *args, unsigned int arglen)
        supported watch list. Skipped with no watch list, as above. */
     if (config->raWatchCount > 0 || RA_NETPAD) {
         /* Without a watch list raudp gets no buffer and only serves the
-           gamepad. With one, slots sized for this game's snapshot, not
+           gamepad. [FORK] With one, slots sized for this game's snapshot, not
            the largest possible: its values plus a pair per chain is the
            most RA_SetupWatchList can end up with. Four if the heap has
            them, down to one. */
@@ -341,6 +344,7 @@ static int ResetIopSpecial(const char *args, unsigned int arglen)
             for (k = 0; k < g_ipconfig_len && k < IPCONFIG_MAX_LEN; k++)
                 args[n + k] = g_ipconfig[k];
 
+            /* [FORK] The build of raudp for the stack this game has. */
             LoadOPLModule(RA_ON_MINISTACK(config->GameMode) ? OPL_MODULE_ID_RAUDP_MS : OPL_MODULE_ID_RAUDP, 0, n + k, args);
         } else {
             ra_snap_iop = 0;

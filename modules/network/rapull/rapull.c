@@ -263,7 +263,7 @@ static void rp_frame_values(int read)
         s->game_id[i] = rp_game_id[i];
     s->read_cycles = 0;
     s->frame_cycles = 0;
-    s->slots = 1; /* one buffer, see ra_snap.h */
+    s->slots = 1; /* [FORK] one buffer, see ra_snap.h */
     s->stride = 0;
 
     for (i = 0; i < rp_count; i++) {

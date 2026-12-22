@@ -157,7 +157,7 @@ int gPs1UsbExfat;
 int gEnableILK;
 int gEnableMX4SIO;
 int gEnableBdmHDD;
-int gEnableUDPFS;
+int gEnableUDPFS; /* [FORK] */
 int gAutosort;
 int gRABadgeSuffix;
 int gRANetPad;
@@ -1009,7 +1009,7 @@ static void _loadConfig()
             configGetInt(configOPL, CONFIG_OPL_ENABLE_ILINK, &gEnableILK);
             configGetInt(configOPL, CONFIG_OPL_ENABLE_MX4SIO, &gEnableMX4SIO);
             configGetInt(configOPL, CONFIG_OPL_ENABLE_BDMHDD, &gEnableBdmHDD);
-            configGetInt(configOPL, CONFIG_OPL_ENABLE_UDPFS, &gEnableUDPFS);
+            configGetInt(configOPL, CONFIG_OPL_ENABLE_UDPFS, &gEnableUDPFS); /* [FORK] */
             configGetInt(configOPL, CONFIG_OPL_SFX, &gEnableSFX);
             configGetInt(configOPL, CONFIG_OPL_BOOT_SND, &gEnableBootSND);
             configGetInt(configOPL, CONFIG_OPL_BGM, &gEnableBGM);
@@ -1195,7 +1195,7 @@ static void _saveConfig()
         configSetInt(configOPL, CONFIG_OPL_ENABLE_ILINK, gEnableILK);
         configSetInt(configOPL, CONFIG_OPL_ENABLE_MX4SIO, gEnableMX4SIO);
         configSetInt(configOPL, CONFIG_OPL_ENABLE_BDMHDD, gEnableBdmHDD);
-        configSetInt(configOPL, CONFIG_OPL_ENABLE_UDPFS, gEnableUDPFS);
+        configSetInt(configOPL, CONFIG_OPL_ENABLE_UDPFS, gEnableUDPFS); /* [FORK] */
         configSetInt(configOPL, CONFIG_OPL_SFX, gEnableSFX);
         configSetInt(configOPL, CONFIG_OPL_BOOT_SND, gEnableBootSND);
         configSetInt(configOPL, CONFIG_OPL_BGM, gEnableBGM);
@@ -1857,7 +1857,7 @@ static void setDefaults(void)
     gEnableILK = 0;
     gEnableMX4SIO = 0;
     gEnableBdmHDD = 0;
-    gEnableUDPFS = 0;
+    gEnableUDPFS = 0; /* [FORK] */
 
     frameCounter = 0;
 
@@ -1926,7 +1926,7 @@ static void deferredInit(void)
     struct gui_update_t *id = guiOpCreate(GUI_INIT_DONE);
     guiDeferUpdate(id);
 
-    /* "UDPFS Games" is selected by bdmsupport.c once the server answers. */
+    /* [FORK] "UDPFS Games" is selected by bdmsupport.c once the server answers. */
     if (list_support[gDefaultDevice].support && (gDefaultDevice != BDM_MODE + BDM_UDPFS_SLOT || list_support[gDefaultDevice].menuItem.visible)) {
         id = guiOpCreate(GUI_OP_SELECT_MENU);
         id->menu.menu = &list_support[gDefaultDevice].menuItem;

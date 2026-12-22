@@ -90,7 +90,7 @@ IOP_OBJS =	iomanx.o filexio.o ps2fs.o usbd.o bdmevent.o \
 
 # RetroAchievements telemetry module, loaded in-game after SMBINIT
 IOP_OBJS += raudp.o
-# UDPFS: Neutrino's SMAP driver and ministack, the telemetry module built
+# [FORK] UDPFS: Neutrino's SMAP driver and ministack, the telemetry module built
 # on that ministack, the reader for a game xeRAbora serves (udpfs_fhi), and
 # the block device for a game from a UDPFS server, in-game and in the menu
 IOP_OBJS += udpfs_smap.o udpfs_ministack.o raudp_ms.o udpfs_fhi.o udpfs_bd.o udpfs_bd_menu.o
@@ -366,6 +366,7 @@ clean:	download_lwNBD
 	$(MAKE) -C modules/network/udpfs_smap clean
 	$(MAKE) -C modules/network/udpfs_ministack clean
 	$(MAKE) -C modules/network/udpfs_fhi clean
+	# [FORK] both variants of the block device
 	$(MAKE) -C modules/network/udpfs/udpfs clean
 	$(MAKE) -C modules/network/udpfs/udpfs MENU=1 clean
 	$(MAKE) -C modules/iopcore/cdvdman USE_UDPFS=1 clean
@@ -707,6 +708,7 @@ RAUDP_DEPS := $(wildcard modules/network/raudp/*.c) $(wildcard modules/network/r
               modules/network/raudp/imports.lst modules/network/raudp/exports.tab \
               modules/network/raudp/Makefile
 
+# [FORK] Clean, then build, in two steps: "rebuild" runs both at once under -j.
 modules/network/raudp/raudp.irx: $(RAUDP_DEPS) | modules/network/raudp
 	$(MAKE) -C modules/network/raudp clean
 	$(MAKE) -C modules/network/raudp all
@@ -744,7 +746,7 @@ $(EE_ASM_DIR)udpfs_ministack.c: modules/network/udpfs_ministack/udpfs_ministack.
 $(EE_ASM_DIR)udpfs_fhi.c: modules/network/udpfs_fhi/udpfs_fhi.irx | $(EE_ASM_DIR)
 	$(BIN2C) $< $@ udpfs_fhi_irx
 
-# A game from a UDPFS server picked in OPL (modules/network/udpfs/udpfs):
+# [FORK] A game from a UDPFS server picked in OPL (modules/network/udpfs/udpfs):
 # the block device, in-game on the ministack above and in the menu over
 # lwIP. Clean, then build, as two steps: "rebuild" runs both at once
 # under -j, and the two variants share a directory.

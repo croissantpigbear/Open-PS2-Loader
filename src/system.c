@@ -397,6 +397,7 @@ void sysExecExit(void)
 #define CORE_IRX_ILINK    0x80
 #define CORE_IRX_MX4SIO   0x100
 #define CORE_IRX_MMCE     0x200
+/* [FORK] UDPFS in parts, for a server's game and for xeRAbora's. */
 #define CORE_IRX_UDPFS    0x400  /* Neutrino SMAP + ministack, for either UDPFS mode */
 #define CORE_IRX_RAUDP_MS 0x800  /* RA telemetry on that stack */
 #define CORE_IRX_UDPFS_BD 0x1000 /* a game from a UDPFS server, picked in OPL (BDM_UDP_MODE) */
@@ -492,7 +493,7 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
         modules |= CORE_IRX_HDD;
     else if (!strcmp(mode_str, "MMCE_MODE"))
         modules |= CORE_IRX_MMCE;
-    else if (!strcmp(mode_str, "BDM_UDP_MODE"))
+    else if (!strcmp(mode_str, "BDM_UDP_MODE")) /* [FORK] */
         modules |= CORE_IRX_UDPFS | CORE_IRX_UDPFS_BD;
     else if (!strcmp(mode_str, "UDPFS_MODE"))
         modules |= CORE_IRX_UDPFS | CORE_IRX_UDPFS_FH;
@@ -514,7 +515,7 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
         if (gEnablePadEmu && (gPadEmuSettings & 0xFF) == PADEMU_SOURCE_NET)
             raudp = 1;
 #endif
-        /* UDPFS: the NIC already runs Neutrino's stack for the disc, and
+        /* [FORK] UDPFS: the NIC already runs Neutrino's stack for the disc, and
            OPL's SMAP cannot share it, so lwIP and its SMAP stay out and
            telemetry goes out on that stack, for about 9 KB rather than 57. */
         if (raudp)
@@ -620,7 +621,7 @@ static unsigned int sendIrxKernelRAM(const char *startup, const char *mode_str, 
         irxptr_tab[modcount++].ptr = (void *)&raudp_irx;
     }
 
-    /* UDPFS: about 18 KB for the disc, 9 KB more with a watch list. */
+    /* [FORK] UDPFS: about 18 KB for the disc, 9 KB more with a watch list. */
     if (modules & CORE_IRX_UDPFS) {
         irxptr_tab[modcount].info = size_udpfs_smap_irx | SET_OPL_MOD_ID(OPL_MODULE_ID_UDPFS_SMAP);
         irxptr_tab[modcount++].ptr = (void *)&udpfs_smap_irx;

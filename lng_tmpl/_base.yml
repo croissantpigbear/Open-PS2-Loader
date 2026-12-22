@@ -716,6 +716,7 @@ gui_strings:
   string: Prefix
 - label: RA_BADGE_SUFFIX
   string: Suffix
+# [FORK] UDPFS
 - label: UDPFS_GAMES
   string: UDPFS Games
 - label: UDPFS_HINT

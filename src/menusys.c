@@ -1023,7 +1023,7 @@ void menuRenderMain(void)
 
 void menuHandleInputMain()
 {
-    /* A theme with its games in a row (horizontal_list=1) turns the d-pad:
+    /* [FORK] A theme with its games in a row (horizontal_list=1) turns the d-pad:
        left/right step through the games, up/down change the device page. */
     int row = gTheme->horizontalList;
 
@@ -1102,7 +1102,7 @@ void menuHandleInputInfo()
             guiSwitchScreen(GUI_SCREEN_MAIN);
         else
             selected_item->item->execCross(selected_item->item);
-    } else if (getKey(KEY_UP) || (gTheme->horizontalList && getKey(KEY_LEFT))) {
+    } else if (getKey(KEY_UP) || (gTheme->horizontalList && getKey(KEY_LEFT))) { /* [FORK] and in a row, here too */
         menuPrevV();
     } else if (getKey(KEY_DOWN) || (gTheme->horizontalList && getKey(KEY_RIGHT))) {
         menuNextV();

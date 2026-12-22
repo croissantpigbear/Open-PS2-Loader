@@ -28,7 +28,8 @@ extern int isceSifSetDma(SifDmaTransfer_t *dmat, int count);
 extern int isceSifDmaStat(int trid);
 
 /* Filled in by iopmgr.c while loading the IOP modules. */
-extern unsigned int ra_snap_iop;    /* snapshot buffer in IOP RAM, 0 if none */
+extern unsigned int ra_snap_iop; /* snapshot buffer in IOP RAM, 0 if none */
+/* [FORK] The buffer has slots, so that raudp can fall behind a frame. */
 extern unsigned int ra_snap_slots;  /* slots in it, see ra_snap.h */
 extern unsigned int ra_snap_stride; /* bytes between them */
 
@@ -220,7 +221,7 @@ static void ra_snap_send(void)
 
     if (ra_snap_iop == 0 || ra_watch_count == 0 || ra_snap_buf == NULL)
         return;
-    /* A slot too small for this snapshot would spill into the next one,
+    /* [FORK] A slot too small for this snapshot would spill into the next one,
        or past the buffer. Cannot happen with the sizes iopmgr chose;
        checked because this runs inside the game. */
     if (ra_snap_slots > 1 && (unsigned int)RA_SNAP_DMA_SIZE(ra_snap_bytes) > ra_snap_stride)
@@ -366,6 +367,7 @@ static void ra_snap_send(void)
 
     s->read_cycles = ra_ticks() - t0;
     s->frame_cycles = ra_frame_ticks;
+    /* [FORK] raudp reads the layout from every header. */
     s->slots = ra_snap_slots;
     s->stride = ra_snap_stride;
     s->seq_end = ra_snap_seq;
@@ -376,6 +378,7 @@ static void ra_snap_send(void)
     *(volatile u32 *)UNCACHED_SEG(&ra_snap_buf[RA_SNAP_TRAILER_OFF(ra_snap_bytes)]) = ra_snap_seq;
 
     dmat.src = (void *)ra_snap_buf;
+    /* [FORK] Each snapshot goes into the next slot. */
     dmat.dest = (void *)(ra_snap_iop + (ra_snap_slots > 1 ? (ra_snap_seq % ra_snap_slots) * ra_snap_stride : 0));
     dmat.size = RA_SNAP_DMA_SIZE(ra_snap_bytes);
     dmat.attr = 0;

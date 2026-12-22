@@ -1,0 +1,58 @@
+# What this fork changes
+
+The `udpfs` branch is a fork of [hacan359's OPL-RA](https://github.com/hacan359/Open-PS2-Loader)
+(branch `ra`), which is itself a fork of
+[Open PS2 Loader](https://github.com/ps2homebrew/Open-PS2-Loader). It is up to
+date with `ra` as of 19 December 2026 (`8e6ffa5`). What it is for and how to use
+it: [README-UDPFS.md](README-UDPFS.md).
+
+## Finding the changes
+
+    git grep -n '\[FORK\]'               every change to a file of OPL-RA's: what it does and why
+    git grep -n 'OPL change'             the same in the files from Neutrino
+    git diff 8e6ffa5 -- src/bdmsupport.c  one file against OPL-RA's
+
+`[FORK]` is on the changed line or just above it. "OPL change" is hacan359's and our
+word for a change to Neutrino's code, so it stays there.
+
+## What was added
+
+| what | why | where |
+|---|---|---|
+| **Games from a UDPFS server** | games from a folder or a disk image on a PC, with RetroAchievements | new folder `modules/network/udpfs`; `src/bdmsupport.c`, `src/system.c`, `ee_core/src/iopmgr.c` |
+| the server's device in the menu | one more BDM page, which appears when the server answers | `src/bdmsupport.c`, `include/bdmsupport.h` |
+| its settings | UDPFS on or off; UDPFS Games as the default menu | `src/gui.c`, `src/dialogs.c`, `src/opl.c`, `include/config.h`, `lng_tmpl/_base.yml` |
+| **Four snapshot slots** | with one buffer, a third of the frames of a busy game never reached the PC, and achievements could be missed | `modules/network/common/ra_snap.h` (the note "Slots"), `ee_core/src/ra.c`, `iopmgr.c`, `raudp.c` |
+| telemetry at a higher priority on the UDPFS stack | the disc's network traffic kept it waiting | `modules/network/raudp/raudp.c` |
+| **Themes:** `CoverRow`, `horizontal_list`, `#LongName`, ZSO and CSO badges | what our two themes need | `src/themes.c`, `src/menusys.c`, `src/supportbase.c`, `include/themes.h` |
+| a fix: `GameCountText` wrote past its buffer | starting a game could hang at "Loading config" | `src/themes.c` |
+| two fixes in Neutrino's stack | reconnecting used up the ports; a full send queue could stall | `modules/network/udpfs_ministack`, `udpfs_smap` |
+| three fixes in Neutrino's UDPRDMA | a lost packet could freeze the disc | `modules/network/udpfs/udpfs/udprdma.c`; its README explains them |
+| builds | the two variants of the block device; a release made by hand; no `EXTRA_FEATURES=1` | `Makefile`, `.github/workflows` |
+
+## Taken from Open PS2 Loader
+
+Not ours and not marked in the code, so that they merge cleanly when OPL-RA
+takes them too. `git log` has their authors.
+
+| commit here | what |
+|---|---|
+| `fa2b4fc` | unaligned BDM reads through an aligned buffer |
+| `6a228e0` | Ratchet & Clank 3 over SMB |
+| `ecc644c` | Ratchet & Clank 3, Korean and Japanese |
+| `405bd3f` | the missing languages |
+| `dec8332` | the real media size for out-of-bounds reads |
+| `373cf3e` | the per-game parental lock |
+
+Left out on purpose: the reset-button check without VBLANK (`da6f6f5` there: made
+for one game, and it rewrites code that the RetroAchievements hooks are in), the
+newer in-game sio2man (`e87ba68`, `7af5fdb`), and remembered cheat choices
+(`7cef247`: OPL-RA has no cheat engine).
+
+## Rules for a change
+
+- A comment with `[FORK]` that says what it does and why, on the line or just above.
+- In a file from Neutrino: "OPL change", and a line in the folder's `ORIGIN.txt` or
+  `README.md`.
+- A new file says at its top what it is.
+- Something that a user or the next merge has to know goes in this file too.

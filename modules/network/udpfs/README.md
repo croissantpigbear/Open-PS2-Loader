@@ -5,10 +5,10 @@ server. To OPL that disk is one more BDM device, next to USB, iLink, MX4SIO
 and the internal HDD. The games, art, configs and VMCs sit on it exactly as
 they would on a USB stick. It shows up as **UDPFS Games**.
 
-This is the network route that works with RetroAchievements. With SMB, a
-game that has an achievement set stops loading after about a minute,
-because the SMB stream and the telemetry share OPL's lwIP stack and its
-receive ring. UDPFS games run on Neutrino's own SMAP driver and
+It was written because a game with an achievement set stopped loading after
+about a minute over SMB: the SMB stream and the telemetry share OPL's lwIP
+stack and its receive ring. (hacan359 fixed SMB on 11 December 2026.) UDPFS
+games run on Neutrino's own SMAP driver and
 "ministack": a small UDP stack without TCP, a tcpip thread or mailboxes.
 The telemetry sender is built for that stack (`raudp_ms.irx`), so the disc
 reads and the snapshots no longer fight over one stack.
@@ -73,8 +73,8 @@ it.
 - One console per server. The server keeps one connection's state.
 - In a game, the SMAP driver always auto-negotiates the link. A forced
   Ethernet mode in Network settings applies to the menu only.
-- If the server goes away during play, the game stops at its next disc
-  read.
+- If the server goes away during play, the game waits at its next disc
+  read and goes on when the server is back.
 
 ## Where the code comes from
 
@@ -122,5 +122,5 @@ kernel calls emulated by POSIX threads: 200 reads of 1 to 300 sectors and
 a clean link, with every 3rd, 4th or 5th request dropped, and with every
 2nd or 3rd ACK dropped. With upstream `udprdma.c` the write test stalled at
 the first lost request, and a lost ACK cost a 30-second wait and then the
-connection. The in-game modules have only been built, not run on a
-console.
+connection. That was before the first run on a console; since then games,
+RetroAchievements and reconnecting have been used on a real PS2.

@@ -685,7 +685,7 @@ static void ra_copy(u8 *d, const u8 *src, u32 n)
         d[i] = src[i];
 }
 
-/* The snapshot ra_send_one() sends: picked by ra_snap_pending() among
+/* [FORK] The snapshot ra_send_one() sends: picked by ra_snap_pending() among
    the slots (see "Slots" in ra_snap.h). NULL sends a header only. */
 static volatile struct ra_snap *ra_cur = NULL;
 
@@ -807,7 +807,7 @@ static void ra_send_one(void)
     }
 }
 
-/* A slot whose DMA has finished: the header and the trailer agree.
+/* [FORK] A slot whose DMA has finished: the header and the trailer agree.
    ra_send_one() checks again after its copy. */
 static int ra_slot_complete(volatile struct ra_snap *s, u32 *sq)
 {
@@ -825,7 +825,7 @@ static int ra_slot_complete(volatile struct ra_snap *s, u32 *sq)
 /* -1: no snapshot to speak of; 1: one the PC has not seen; 0: sent
    already. Sets ra_cur to the snapshot to send: the one not seen, else
    the newest, for the keep-alive.
-   With slots, the one not seen is the oldest complete snapshot newer
+   [FORK] With slots, the one not seen is the oldest complete snapshot newer
    than the last sent, so a thread that fell a frame or two behind sends
    them all, in order. The first send of a run takes the newest. */
 static int ra_snap_pending(void)
@@ -1473,7 +1473,7 @@ static void ra_send_marks(void)
     ra_ctl_send(msg, n);
 }
 
-/* 0x68 sits below a game's own IOP threads, which is polite and was
+/* [FORK] 0x68 sits below a game's own IOP threads, which is polite and was
    enough with OPL's drivers. Games over UDPFS keep the IOP far busier:
    every disc sector arrives as network packets the SMAP thread
    (priority 8) and cdvdman (0x0f) work through, and a game that streams
@@ -1555,7 +1555,7 @@ static void ra_thread(void *arg)
         if (pending > 0) {
             int n = 0;
 
-            /* Everything that is waiting, a slot's worth at most. */
+            /* [FORK] Everything that is waiting, a slot's worth at most. */
             do {
                 ra_send_one();
             } while (++n < RA_SNAP_SLOTS && ra_snap_pending() > 0);
@@ -1672,6 +1672,7 @@ int _start(int argc, char *argv[])
 
     RegisterLibraryEntries(&_exp_raudp);
 
+    /* [FORK] was 0x68 for every build */
     if (ra_start_thread(ra_thread, RA_THREAD_PRIORITY) < 0)
         return MODULE_NO_RESIDENT_END;
 

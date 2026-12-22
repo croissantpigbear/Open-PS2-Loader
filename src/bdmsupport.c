@@ -15,7 +15,7 @@
 #include "include/ranet.h"
 #include "modules/network/common/rapops_cfg.h"
 #include "modules/iopcore/common/cdvd_config.h"
-#include "modules/network/udpfs/include/udpfs_files.h"
+#include "modules/network/udpfs/include/udpfs_files.h" /* [FORK] */
 
 #include <usbhdfsd-common.h>
 
@@ -28,7 +28,7 @@
 static int iLinkModLoaded = 0;
 static int mx4sioModLoaded = 0;
 static int hddModLoaded = 0;
-static int udpfsModLoaded = 0;
+static int udpfsModLoaded = 0; /* [FORK] */
 static s32 bdmLoadModuleLock;
 int bdmDeviceModeStarted;
 
@@ -74,14 +74,14 @@ int bdmFindPartition(char *target, const char *name, int write)
 
 static unsigned int BdmGeneration = 0;
 
-/* UDPFS folder mode: the page on BDM_UDPFS_SLOT shows "udpfs:" instead of
+/* [FORK] UDPFS folder mode: the page on BDM_UDPFS_SLOT shows "udpfs:" instead of
    mass4: while UDPFS is on. */
 static int bdmIsUdpfsSlot(int mode)
 {
     return gEnableUDPFS && mode == BDM_UDPFS_SLOT;
 }
 
-/* The device a BDM page reads: "massN:" or "udpfs:". */
+/* [FORK] The device a BDM page reads: "massN:" or "udpfs:". */
 static void bdmDeviceRoot(int mode, char *out, int size)
 {
     if (bdmIsUdpfsSlot(mode))
@@ -90,7 +90,7 @@ static void bdmDeviceRoot(int mode, char *out, int size)
         snprintf(out, size, "mass%d:", mode);
 }
 
-/* UDPFS folder mode: the in-game module reads the game's files by path.
+/* [FORK] UDPFS folder mode: the in-game module reads the game's files by path.
    The menu's "udpfs:" device kept the paths behind the sectors it gave
    OPL for this launch; copy that table into the in-game module, found by
    its magic, before it is sent to the IOP. Folder mode off (or the
@@ -152,7 +152,7 @@ static void bdmLoadBlockDeviceModules(void)
         hddModLoaded = 1;
     }
 
-    /* UDPFS: the block device lives on a PC. It needs the menu's network
+    /* [FORK] UDPFS: the block device lives on a PC. It needs the menu's network
        first (the module opens a lwIP socket at once), so the network is
        brought up here, with the address from Network settings, whatever
        the SMB start mode says. Tried once per session: this function runs
@@ -256,6 +256,7 @@ static int bdmNeedsUpdate(item_list_t *itemList)
             case BDM_TYPE_ATA:
                 deviceEnabled = gEnableBdmHDD;
                 break;
+            /* [FORK] UDPFS, in both its modes. */
             case BDM_TYPE_UDP:
             case BDM_TYPE_UDPFS:
                 deviceEnabled = gEnableUDPFS;
@@ -271,7 +272,7 @@ static int bdmNeedsUpdate(item_list_t *itemList)
     }
 
     if (bdmIsUdpfsSlot(itemList->mode)) {
-        /* No BDM events for a folder: the device says when its connection
+        /* [FORK] No BDM events for a folder: the device says when its connection
            changes. */
         int state = fileXioDevctl("udpfs:", UDPFS_DEVCTL_STATE, NULL, 0, NULL, 0);
 
@@ -870,7 +871,7 @@ void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
         settings->hddIsLBA48 = pDeviceData->bdmHddIsLBA48;
     }
 
-    /* UDPFS: the paths behind this launch's sectors, while the menu's
+    /* [FORK] UDPFS: the paths behind this launch's sectors, while the menu's
        network modules are still there to ask. */
     if (!strcmp(bdmCurrentDriver, "udpfs") || !strcmp(bdmCurrentDriver, "udp"))
         bdmPrepareUdpfsFiles(!strcmp(bdmCurrentDriver, "udpfs"));
@@ -902,7 +903,7 @@ void bdmLaunchGame(item_list_t *itemList, int id, config_set_t *configSet)
         settings->common.fakemodule_flags |= FAKE_MODULE_FLAG_ATAD;
         sysLaunchLoaderElf(filename, "BDM_ATA_MODE", irx_size, irx, size_mcemu_irx, bdm_mcemu_irx, EnablePS2Logo, compatmask);
     } else if (!strcmp(bdmCurrentDriver, "udp") || !strcmp(bdmCurrentDriver, "udpfs")) {
-        /* UDPFS: the network carries the disc. DEV9 is cdvdman's and SMAP
+        /* [FORK] UDPFS: the network carries the disc. DEV9 is cdvdman's and SMAP
            is Neutrino's for the whole game, so a game that brings its own
            (online titles) gets stand-ins, as on an SMB share. */
         settings->common.fakemodule_flags |= FAKE_MODULE_FLAG_DEV9;
@@ -945,7 +946,7 @@ static int bdmGetTextId(item_list_t *itemList)
     else if (!strcmp(pDeviceData->bdmDriver, "ata") && strlen(pDeviceData->bdmDriver) == 3)
         mode = _STR_HDD_GAMES;
     else if (!strcmp(pDeviceData->bdmDriver, "udp") || !strcmp(pDeviceData->bdmDriver, "udpfs"))
-        mode = _STR_UDPFS_GAMES;
+        mode = _STR_UDPFS_GAMES; /* [FORK] */
 
     return mode;
 }
@@ -965,7 +966,7 @@ static int bdmGetIconId(item_list_t *itemList)
     else if (!strcmp(pDeviceData->bdmDriver, "ata") && strlen(pDeviceData->bdmDriver) == 3)
         mode = HDD_BD_ICON;
     else if (!strcmp(pDeviceData->bdmDriver, "udp") || !strcmp(pDeviceData->bdmDriver, "udpfs"))
-        mode = ETH_ICON;
+        mode = ETH_ICON; /* [FORK] */
 
     return mode;
 }
@@ -996,6 +997,7 @@ static void bdmShutdown(item_list_t *itemList)
     // Format the device path.
     // Getting the device number is only relevant per module ie usb0 and mx40 will result in both being massDeviceIndex = 0 or mass0, use mode to determine instead.
     bdm_device_data_t *pDeviceData = (bdm_device_data_t *)itemList->priv;
+    /* [FORK] "udpfs:" on the UDPFS page. */
     bdmDeviceRoot(itemList->mode, path, sizeof(path));
 
     // As required by some (typically 2.5") HDDs, issue the SCSI STOP UNIT command to avoid causing an emergency park.
@@ -1142,6 +1144,7 @@ int bdmUpdateDeviceData(item_list_t *itemList)
     int visible = itemList->owner != NULL ? ((opl_io_module_t *)itemList->owner)->menuItem.visible : 0;
 
     // Format the device path and try to open the device.
+    /* [FORK] "udpfs:" on the UDPFS page. */
     bdmDeviceRoot(itemList->mode, path, sizeof(path) - 1);
     strcat(path, "/");
     int dir = fileXioDopen(path);
@@ -1149,7 +1152,7 @@ int bdmUpdateDeviceData(item_list_t *itemList)
 
     // If we opened the device and the menu isn't visible (OR is visible but hasn't been initialized ex: manual device start) initialize device info.
     if (dir >= 0 && (visible == 0 || pDeviceData->bdmPrefix[0] == '\0')) {
-        /* A UDPFS folder is the OPL folder itself: no prefix. */
+        /* [FORK] A UDPFS folder is the OPL folder itself: no prefix. */
         if (bdmIsUdpfsSlot(itemList->mode))
             snprintf(pDeviceData->bdmPrefix, sizeof(pDeviceData->bdmPrefix), "udpfs:");
         else if (gBDMPrefix[0] != '\0')
@@ -1174,7 +1177,7 @@ int bdmUpdateDeviceData(item_list_t *itemList)
             pDeviceData->bdmDeviceType = BDM_TYPE_ATA;
             itemList->flags = MODE_FLAG_COMPAT_DMA;
         } else if (!strcmp(pDeviceData->bdmDriver, "udp") && strlen(pDeviceData->bdmDriver) == 3)
-            pDeviceData->bdmDeviceType = BDM_TYPE_UDP;
+            pDeviceData->bdmDeviceType = BDM_TYPE_UDP; /* [FORK] this one and the next */
         else if (!strcmp(pDeviceData->bdmDriver, "udpfs"))
             pDeviceData->bdmDeviceType = BDM_TYPE_UDPFS;
         else
@@ -1192,7 +1195,7 @@ int bdmUpdateDeviceData(item_list_t *itemList)
             LOG("bdmUpdateDeviceData: setting device %d visible\n", itemList->mode);
             ((opl_io_module_t *)itemList->owner)->menuItem.visible = 1;
 
-            /* Default menu "UDPFS Games": the page only exists once the
+            /* [FORK] Default menu "UDPFS Games": the page only exists once the
                server answers, after start-up chose the default, so switch
                to it the first time it appears (unless a button was pressed). */
             static int udpfsDefaultDone = 0;

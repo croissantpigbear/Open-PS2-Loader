@@ -19,7 +19,7 @@
 #include "include/config.h"
 #include "include/system.h"
 #include "include/ethsupport.h"
-#include "include/bdmsupport.h"
+#include "include/bdmsupport.h" /* [FORK] BDM_UDPFS_SLOT */
 #include "include/compatupd.h"
 #include "include/pggsm.h"
 #include "include/sound.h"
@@ -503,6 +503,7 @@ static void guiShowBlockDeviceConfig(void)
     diaSetInt(diaBlockDevicesConfig, CFG_ENABLEMX4SIO, gEnableMX4SIO);
     diaSetEnabled(diaBlockDevicesConfig, CFG_ENABLEBDMHDD, !gHDDStartMode);
     diaSetInt(diaBlockDevicesConfig, CFG_ENABLEBDMHDD, gEnableBdmHDD);
+    /* [FORK] UDPFS on or off. */
     diaSetInt(diaBlockDevicesConfig, CFG_ENABLEUDPFS, gEnableUDPFS);
 
     ret = diaExecuteDialog(diaBlockDevicesConfig, -1, 1, NULL);
@@ -510,7 +511,7 @@ static void guiShowBlockDeviceConfig(void)
         diaGetInt(diaBlockDevicesConfig, CFG_ENABLEILK, &gEnableILK);
         diaGetInt(diaBlockDevicesConfig, CFG_ENABLEMX4SIO, &gEnableMX4SIO);
         diaGetInt(diaBlockDevicesConfig, CFG_ENABLEBDMHDD, &gEnableBdmHDD);
-        diaGetInt(diaBlockDevicesConfig, CFG_ENABLEUDPFS, &gEnableUDPFS);
+        diaGetInt(diaBlockDevicesConfig, CFG_ENABLEUDPFS, &gEnableUDPFS); /* [FORK] */
     }
 }
 
@@ -542,13 +543,14 @@ int guiDeviceTypeToIoMode(int deviceType)
     else if (deviceType == 3)
         return APP_MODE;
     else if (deviceType == 5)
-        return BDM_MODE + BDM_UDPFS_SLOT; // UDPFS Games: the page appears once the server answers
+        return BDM_MODE + BDM_UDPFS_SLOT; // [FORK] UDPFS Games: the page appears once the server answers
     else
         return MMCE_MODE;
 }
 
 int guiIoModeToDeviceType(int ioMode)
 {
+    /* [FORK] UDPFS Games as the default menu, the last name in deviceNames. */
     if (ioMode == BDM_MODE + BDM_UDPFS_SLOT)
         return 5;
     switch (ioMode) {
@@ -574,6 +576,7 @@ int guiIoModeToDeviceType(int ioMode)
 void guiShowConfig()
 {
     // configure the enumerations
+    /* [FORK] UDPFS Games at the end: the others keep their numbers. */
     const char *deviceNames[] = {_l(_STR_BDM_GAMES), _l(_STR_NET_GAMES), _l(_STR_HDD_GAMES), _l(_STR_APPS), _l(_STR_MMCE), _l(_STR_UDPFS_GAMES), NULL};
     const char *deviceModes[] = {_l(_STR_OFF), _l(_STR_MANUAL), _l(_STR_AUTO), NULL};
 

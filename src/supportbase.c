@@ -1004,7 +1004,7 @@ config_set_t *sbPopulateConfig(base_game_info_t *game, const char *prefix, const
     }
 
     configSetStr(config, CONFIG_ITEM_NAME, game->name);
-    /* A second copy of the name, as apps have: a theme that wraps #Name
+    /* [FORK] A second copy of the name, as apps have: a theme that wraps #Name
        (fntFitString breaks the stored string in place) leaves #LongName
        untouched for another screen to wrap at its own width. */
     configSetStr(config, CONFIG_ITEM_LONGNAME, game->name);
@@ -1014,7 +1014,7 @@ config_set_t *sbPopulateConfig(base_game_info_t *game, const char *prefix, const
         if (!strcmp(game->extension, ".iso")) {
             const char *format = "ISO";
 
-            /* UDPFS folder mode: the server decompresses Game.zso (or .cso)
+            /* [FORK] UDPFS folder mode: the server decompresses Game.zso (or .cso)
                and lists it as Game.iso, so the console reads a plain image.
                For the theme's format badge, say what is on the PC. Display
                only: nothing reads #Format to decide how to load. */

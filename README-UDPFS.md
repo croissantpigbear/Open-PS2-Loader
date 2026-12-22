@@ -10,6 +10,8 @@ games served from a PC or Mac over the network, with RetroAchievements.
 - Themes: `#Format` (ZSO/CSO badges), `#LongName`, and a `CoverRow` element
   with `horizontal_list=1` for a row of covers.
 
+[FORK.md](FORK.md) lists every change to hacan359's code, and why.
+
 The server and the apps (UDPFS Server, OPL Library) are in
 [croissantpigbear/udpfs-server](https://github.com/croissantpigbear/udpfs-server),
 with ready builds of this ELF and two themes on its Releases page.
@@ -22,7 +24,7 @@ on it (`raudp_ms`); a game picked in OPL from a UDPFS server loads the
 block device (`modules/network/udpfs/udpfs`), a game xeRAbora starts
 loads `udpfs_fhi`.
 
-Up to date with hacan359's `ra` branch as of 15 December 2026, plus these
+Up to date with hacan359's `ra` branch as of 19 December 2026, plus these
 fixes from [Open PS2 Loader](https://github.com/ps2homebrew/Open-PS2-Loader):
 unaligned BDM reads, Ratchet & Clank 3 over SMB, Korean and Japanese UYA,
 the missing languages, the real media size for out-of-bounds reads, and

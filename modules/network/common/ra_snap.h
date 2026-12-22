@@ -19,7 +19,7 @@
   The seq_end field inside the header cannot detect this: it is written
   before the values arrive.
 
-  Slots: ee_core writes snapshot seq into slot (seq % slots) of a buffer
+  [FORK] Slots: ee_core writes snapshot seq into slot (seq % slots) of a buffer
   of `slots` equal slots, `stride` bytes apart; both numbers ride in every
   header. With one buffer, a game that keeps the SIF busy (Rayman 2:
   Revolution streams all the time) had each snapshot land while raudp was
@@ -37,7 +37,7 @@
 
 #include "ra_watch.h"
 
-/* Snapshot header, 80 bytes, a multiple of 16 as SIF DMA requires. The
+/* Snapshot header, 80 bytes ([FORK] was 64), a multiple of 16 as SIF DMA requires. The
    values follow, packed back to back in watch list order. Addresses are
    not sent: the PC client generated the watch list and knows the order.
 
@@ -62,7 +62,7 @@ struct ra_snap
        of the frame without knowing the clock. */
     unsigned int read_cycles;
     unsigned int frame_cycles;
-    /* The slot layout, the same in every header: see the note at the
+    /* [FORK] The slot layout, the same in every header: see the note at the
        top. 0 or 1 means a single buffer. */
     unsigned int slots;
     unsigned int stride;
@@ -84,7 +84,7 @@ struct ra_snap
 #define RA_SNAP_TOTAL_FOR(bytes) ((RA_SNAP_DMA_SIZE(bytes) + 63) & ~63)
 #define RA_SNAP_TOTAL            RA_SNAP_TOTAL_FOR(RA_SNAP_MAX_BYTES)
 
-/* Slots ee_core asks for; fewer when the IOP heap cannot spare them */
+/* [FORK] Slots ee_core asks for; fewer when the IOP heap cannot spare them */
 #define RA_SNAP_SLOTS 4
 
 /* PC -> game side: raudp DMAs this 16-byte record into an ee_core buffer

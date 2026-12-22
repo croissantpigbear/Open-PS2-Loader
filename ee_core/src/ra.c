@@ -75,10 +75,18 @@ static int ra_patch_count = 0;
 static int ra_patch_first_done = 0;
 static u32 ra_patch_writes = 0;
 
-/* Send a snapshot every ra_snap_every frames: 1 while it fits three
+/* [FORK] How far apart whole snapshots go out: 1 while one fits three
    packets, 2 up to six, 3 up to nine. The wire carries at most three
-   parts a frame either way (RA_SNAP_PARTS_PER_FRAME). */
+   parts a frame (RA_SNAP_PARTS_PER_FRAME). Snapshots used to be taken that
+   far apart; now one is taken every frame, and raudp, which knows whether
+   the PC takes changes only, sees to the sending. */
+static unsigned int ra_whole_every = 1;
+
+/* [FORK] Take a snapshot every ra_snap_every frames: 1, or 2 once reading a
+   long list has taken more than an eighth of a frame. The game waits while
+   this runs. Only for a list that was never read every frame before. */
 static unsigned int ra_snap_every = 1;
+#define RA_READ_SHARE 8
 
 /* COP0 Count, for the cost of the reads. The clock is not assumed: the
    PC gets the ticks per frame alongside. */
@@ -99,6 +107,16 @@ static inline u32 ra_ticks(void)
 #define RA_NODE_VAL(i)  ra_watch[ra_node_at + ra_node_count * 2 + (i)]
 #define RA_NODE_BASE(i) ra_watch[ra_node_at + ra_node_count * 3 + (i)]
 #define RA_NODE_MUL(i)  ra_watch[ra_node_at + ra_node_count * 4 + (i)]
+
+/* [FORK] A word at any address in one or two accesses instead of four: the
+   compiler makes swl/swr and lwl/lwr of it, which raise no address error.
+   The memory is uncached, so each access costs, and there are thousands. */
+struct ra_word
+{
+    u32 v;
+} __attribute__((packed, may_alias));
+
+#define RA_WORD(p) (((volatile struct ra_word *)(p))->v)
 
 /* Direct values plus eight bytes per chain: what a snapshot carries. */
 static int ra_snap_bytes = 0;
@@ -172,6 +190,7 @@ void RA_SetupWatchList(void)
     ra_node_count = 0;
     ra_node_at = 0;
     ra_snap_every = 1;
+    ra_whole_every = 1;
     ra_flush = config->raFlush;
 
     if (config->raWatchList == NULL || config->raWatchCount <= 0)
@@ -200,9 +219,9 @@ void RA_SetupWatchList(void)
     }
 
     parts = (ra_snap_bytes + RA_SNAP_CHUNK_BYTES - 1) / RA_SNAP_CHUNK_BYTES;
-    ra_snap_every = (unsigned int)((parts + RA_SNAP_PARTS_PER_FRAME - 1) / RA_SNAP_PARTS_PER_FRAME);
-    if (ra_snap_every == 0)
-        ra_snap_every = 1;
+    ra_whole_every = (unsigned int)((parts + RA_SNAP_PARTS_PER_FRAME - 1) / RA_SNAP_PARTS_PER_FRAME);
+    if (ra_whole_every == 0)
+        ra_whole_every = 1;
 }
 
 /* One snapshot per frame.
@@ -277,12 +296,8 @@ static void ra_snap_send(void)
             for (j = 0; j < size; j++)
                 vals[off++] = 0;
         } else if (size == 4 && (addr & 3) == 0) {
-            u32 v = *(volatile u32 *)UNCACHED_SEG(addr);
-
-            vals[off++] = (u8)v;
-            vals[off++] = (u8)(v >> 8);
-            vals[off++] = (u8)(v >> 16);
-            vals[off++] = (u8)(v >> 24);
+            RA_WORD(&vals[off]) = *(volatile u32 *)UNCACHED_SEG(addr);
+            off += 4;
         } else if (size == 2 && (addr & 1) == 0) {
             u16 v = *(volatile u16 *)UNCACHED_SEG(addr);
 
@@ -300,9 +315,9 @@ static void ra_snap_send(void)
 
     /* Pointer chains. Each one takes its base from what was just staged
        -- the same value the client will see -- cuts out the bits the
-       set uses, scales them, adds the static offset and reads there,
-       byte at a time so an odd address cannot raise an address error
-       inside an interrupt handler.
+       set uses, scales them, adds the static offset and reads there.
+       An address its width does not divide would raise an address error
+       inside an interrupt handler, so there it reads byte by byte.
 
        The pair carries the address as well as the value, so the client
        answers rcheevos by lookup instead of walking the chain a second
@@ -331,11 +346,13 @@ static void ra_snap_send(void)
             u32 psize = RA_NODE_BASE(i) & 0xF;
             const u8 *at = &vals[RA_NODE_BASE(i) >> 4];
 
-            base = at[0];
-            if (psize >= 2)
-                base |= (u32)at[1] << 8;
-            if (psize == 4)
-                base |= ((u32)at[2] << 16) | ((u32)at[3] << 24);
+            if (psize == 4) {
+                base = RA_WORD(at);
+            } else {
+                base = at[0];
+                if (psize == 2)
+                    base |= (u32)at[1] << 8;
+            }
         }
 
         base >>= RA_NODE_SHIFT(w);
@@ -346,6 +363,8 @@ static void ra_snap_send(void)
 
         if (size == 0 || addr < RA_RAM_LOW || addr + size > RA_RAM_HIGH) {
             addr = 0;
+        } else if (size == 4 && (addr & 3) == 0) {
+            v = *(volatile u32 *)UNCACHED_SEG(addr);
         } else {
             u32 j;
 
@@ -355,18 +374,17 @@ static void ra_snap_send(void)
 
         RA_NODE_VAL(i) = v;
 
-        vals[off++] = (u8)addr;
-        vals[off++] = (u8)(addr >> 8);
-        vals[off++] = (u8)(addr >> 16);
-        vals[off++] = (u8)(addr >> 24);
-        vals[off++] = (u8)v;
-        vals[off++] = (u8)(v >> 8);
-        vals[off++] = (u8)(v >> 16);
-        vals[off++] = (u8)(v >> 24);
+        RA_WORD(&vals[off]) = addr;
+        RA_WORD(&vals[off + 4]) = v;
+        off += RA_NODE_PAIR_BYTES;
     }
 
     s->read_cycles = ra_ticks() - t0;
     s->frame_cycles = ra_frame_ticks;
+    /* [FORK] A long list that costs the game too much: every second frame. */
+    if (ra_whole_every > 1 && s->read_cycles > ra_frame_ticks / RA_READ_SHARE)
+        ra_snap_every = 2;
+    s->whole_every = ra_whole_every;
     /* [FORK] raudp reads the layout from every header. */
     s->slots = ra_snap_slots;
     s->stride = ra_snap_stride;

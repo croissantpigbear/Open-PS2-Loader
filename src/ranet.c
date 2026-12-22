@@ -15,7 +15,7 @@
   goes there directly.
 
   Protocol, plain text:
-    console -> "RAQ1 <hash32> <serial> <own-ip> <own-port> <elf-crc>"
+    console -> "RAQ1 <hash32> <serial> <own-ip> <own-port> <elf-crc> <kinds> <chains>"
     PC      -> "RAA1 OK <bytes> <chunks> [<achievements> <title>]",
                "RAA1 WAIT" or "RAA1 NO"
     console -> "RAG1 <hash32> <chunk-index> <own-ip> <own-port>"
@@ -104,7 +104,7 @@
 #define RA_WAIT_PAUSE_MS 500
 #define RA_WAIT_SILENT   4           /* unanswered rounds in a row before giving up on a PC that said WAIT */
 #define RA_NETPAD_WAIT_S 8           /* link and address wait before a launch with the network gamepad */
-#define RA_MAX_BYTES     (33 * 1024) /* 4096 entries, 512 chains, the hash, 1024 patch entries and the headers */
+#define RA_MAX_BYTES     (42 * 1024) /* 4096 entries, 1440 chains ([FORK] was 512), the hash, 1024 patch entries and the headers */
 
 /* Per-call non-blocking receive. The socket is also set non-blocking via
    fcntl (see open_pc_socket), but on the menu's netman lwIP stack that
@@ -707,7 +707,8 @@ static int ask_pc(const char *hash, const char *serial, unsigned int crc, unsign
 
     /* The request ends with the checksum of the executable and the
        kinds of patch wanted. */
-    snprintf(req, sizeof(req), "RAQ1 %s %s%s %08X %X", hash, serial, myaddr, crc, kinds);
+    /* [FORK] The last number: how many pointer chains this build follows. */
+    snprintf(req, sizeof(req), "RAQ1 %s %s%s %08X %X %d", hash, serial, myaddr, crc, kinds, RA_NODE_MAX);
     LOG("RA: asking the PC about %s\n", hash);
 
     got = ask(sock, to, &nto, req, g_rx, sizeof(g_rx), RA_TRY);
@@ -994,9 +995,12 @@ static int test_link(char *line1, int sz1, char *line2, int sz2)
 
     {
         const char *ver = (got > 8 && strncmp(rx, "RAO1 OK ", 8) == 0) ? rx + 8 : "";
+        char *more = strchr(ver, ' '); /* [FORK] what the client can do is for raudp, not the screen */
         unsigned int a = ntohl(from.sin_addr.s_addr);
         char peer[24] = "";
 
+        if (more != NULL)
+            *more = '\0';
         if (a != 0)
             snprintf(peer, sizeof(peer), "%u.%u.%u.%u", (a >> 24) & 255, (a >> 16) & 255, (a >> 8) & 255, a & 255);
 

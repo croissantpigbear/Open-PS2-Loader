@@ -66,8 +66,14 @@ struct ra_snap
        top. 0 or 1 means a single buffer. */
     unsigned int slots;
     unsigned int stride;
-    /* pad[0]: memory patches, 0 for no list, else writes made plus one. */
-    unsigned int pad[2];
+    /* Memory patches, 0 for no list, else writes made plus one. */
+    unsigned int pad[1];
+    /* [FORK] Whole snapshots go out this many apart at least, so that the
+       wire carries RA_SNAP_PARTS_PER_FRAME parts a frame. 2 or 3 for a set
+       that needs more parts than that: ee_core takes its snapshot every
+       frame, and raudp sends what changed, or leaves some out. 0 or 1: all
+       of them are sent whole. */
+    unsigned int whole_every;
     /* followed by bytes bytes of values, then the trailer word */
 };
 
@@ -86,6 +92,11 @@ struct ra_snap
 
 /* [FORK] Slots ee_core asks for; fewer when the IOP heap cannot spare them */
 #define RA_SNAP_SLOTS 4
+
+/* [FORK] The most IOP memory for them, 32 KB of its 2 MB: the game needs the
+   rest. The longest snapshots get two slots, which will do, as raudp copies
+   one out before it sends it. */
+#define RA_SNAP_SLOTS_BYTES (32 * 1024)
 
 /* PC -> game side: raudp DMAs this 16-byte record into an ee_core buffer
    whose address came as a load argument; the VBLANK handler treats a new

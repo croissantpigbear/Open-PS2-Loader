@@ -217,7 +217,7 @@ unsigned int GetPatchKinds(void)
    Module storage is the one region below the game that survives the
    launch, because the IOP modules in it are reloaded at every IOP
    reset. The block follows them and is sized to the set: a few hundred
-   bytes for most games, under 40 KB at the ceilings.
+   bytes for most games, under 66 KB at the ceilings.
 
    Layout, in words: entries[count], then nodes as (w, offset) pairs,
    then two scratch words per node for ee_core, then one scale per
@@ -248,6 +248,25 @@ void *PlaceWatchBlock(void *at)
         return at;
 
     words = (u32 *)align64(at);
+
+    /* [FORK] With up to 1440 chains the block can be some 25 KB larger than
+       it ever was. A game loads at 0x00100000, and a block that reached that
+       far would be overwritten by it. The modules leave room to spare (they
+       come to about 200 KB of 420), so this is for a combination nobody
+       thought of: the chains stay out, which costs achievements, not the
+       game. The second limit is for the two games whose modules sit at the
+       top of memory. */
+    if (gNodeCount > 0) {
+        u32 limit = (u32)words < 0x00100000 ? 0x00100000 : 0x02000000;
+        u32 need = (gWatchCount + gNodeCount * 5) * sizeof(u32) + gPatchCount * sizeof(struct ra_patch) + 128 +
+                   RA_SNAP_TOTAL_FOR(gWatchBytes + gNodeCount * RA_NODE_PAIR_BYTES);
+
+        if ((u32)words + need > limit) {
+            LOG("RA: no room for %d pointer chains below %08X; dropping them\n", gNodeCount, limit);
+            gNodeCount = 0;
+        }
+    }
+
     nwords = gWatchCount + gNodeCount * 5;
 
     memcpy(words, gWatchList, gWatchCount * sizeof(u32));

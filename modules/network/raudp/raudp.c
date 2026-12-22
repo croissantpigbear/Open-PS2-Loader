@@ -222,6 +222,7 @@ static int ra_sock = -1;
    computed here instead of by hand, so a field change cannot leave an
    offset stale.
 
+     (RA1D for changes only: [FORK], see ra_watch.h)
      RA15 seq=000000 sz=0000 us=00000 mx=00000 rxq=000 fail=000000
           err=+000 sk=000000 lk=0000 sq=000000 ds=000000 bad=0000
           n=0000 vb=0000 pt=0 np=0 id=SLUS_210.65~~~~ <values>
@@ -657,8 +658,10 @@ static void ra_ctl_send(const char *msg, int len)
 /* The snapshot is copied out whole before it is split into packets.
    Otherwise the EE could land the next frame between two sends and the
    parts would describe different moments; a condition such as
-   "A == 1 and B == 2 in the same frame" would fire on a mix. */
-static u8 ra_stage[RA_SNAP_MAX_BYTES] __attribute__((aligned(4)));
+   "A == 1 and B == 2 in the same frame" would fire on a mix.
+
+   [FORK] Whole words, for ra_take_changes(). */
+static u8 ra_stage[(RA_SNAP_MAX_BYTES + 3) & ~3] __attribute__((aligned(4)));
 
 /* Byte loops took the IOP most of a millisecond per snapshot; words when
    both sides share alignment, halfwords when they share parity. */
@@ -685,6 +688,98 @@ static void ra_copy(u8 *d, const u8 *src, u32 n)
         d[i] = src[i];
 }
 
+/* ---- [FORK] Changes only -------------------------------------------------
+   For a set of more parts than go out in a frame; the format and the reason
+   are in ra_watch.h. ra_stage stays what the last snapshot looked like, and
+   a new one is copied over it block by block, noting the blocks that differ.
+   They stay noted until a packet that carries them is out. So a copy that
+   was torn, a snapshot left out or one the EE overwrote costs nothing: what
+   is sent is always everything that changed since the snapshot the PC has,
+   whichever that is. */
+
+static int ra_chg_ok = 0;           /* the PC takes changes: its RAO1 said so */
+static int ra_chg_based = 0;        /* ra_stage began as a whole snapshot that went out */
+static volatile int ra_chg_ask = 0; /* the PC asked for a whole one */
+static u32 ra_chg_base = 0;         /* seq of the snapshot the PC has */
+static u32 ra_chg_bytes = 0;        /* and its size */
+static u32 ra_whole_sq = 0;         /* seq of the last whole one */
+static int ra_whole_any = 0;
+static u32 ra_chg_map[(RA_CHG_BLOCKS_MAX + 31) / 32]; /* a bit per block that differs */
+
+/* Notes what the PC's answer to "RAP1" says about it. */
+static void ra_read_answer(const char *rx, int got)
+{
+    static const char word[] = " changes";
+    int i, k;
+
+    for (i = 0; i < got && rx[i] != '\0'; i++) {
+        for (k = 0; word[k] != '\0' && i + k < got && rx[i + k] == word[k]; k++)
+            ;
+        if (word[k] == '\0')
+            ra_chg_ok = 1;
+    }
+}
+
+/* Copies a snapshot over ra_stage and marks the blocks that differ. Returns
+   how many are marked, those from before included. Both sides are aligned to
+   words; the last word may hold up to three bytes that mean nothing. */
+static u32 ra_take_changes(const u8 *src, u32 n)
+{
+    const u32 *s = (const u32 *)src;
+    u32 *d = (u32 *)ra_stage;
+    u32 words = (n + 3) / 4, at, b, marked = 0;
+
+    for (b = 0, at = 0; at < words; b++) {
+        u32 end = at + RA_CHG_BLOCK / 4, bit = 1u << (b & 31);
+
+        if (end > words)
+            end = words;
+        for (; at < end; at++) {
+            u32 v = s[at];
+
+            if (v != d[at]) {
+                d[at] = v;
+                ra_chg_map[b >> 5] |= bit;
+            }
+        }
+        if (ra_chg_map[b >> 5] & bit)
+            marked++;
+    }
+    return marked;
+}
+
+static void ra_put32(u8 *p, u32 v)
+{
+    p[0] = (u8)v;
+    p[1] = (u8)(v >> 8);
+    p[2] = (u8)(v >> 16);
+    p[3] = (u8)(v >> 24);
+}
+
+/* Fills a packet with the marked blocks from *b on, *b being where the next
+   packet goes on. Returns its value bytes. */
+static u32 ra_put_changes(u8 *out, u32 nb, u32 *b)
+{
+    u32 blocks = (nb + RA_CHG_BLOCK - 1) / RA_CHG_BLOCK, at = RA_CHG_HEAD, n = 0;
+
+    ra_put32(out, ra_chg_base);
+    ra_put32(out + 4, nb);
+    for (; *b < blocks && n < RA_CHG_PER_PART; (*b)++) {
+        u32 off = *b * RA_CHG_BLOCK, len = nb - off;
+
+        if (!(ra_chg_map[*b >> 5] & (1u << (*b & 31))))
+            continue;
+        if (len > RA_CHG_BLOCK)
+            len = RA_CHG_BLOCK;
+        out[at] = (u8)*b;
+        out[at + 1] = (u8)(*b >> 8);
+        ra_copy(&out[at + 2], &ra_stage[off], len);
+        at += 2 + len;
+        n++;
+    }
+    return at;
+}
+
 /* [FORK] The snapshot ra_send_one() sends: picked by ra_snap_pending() among
    the slots (see "Slots" in ra_snap.h). NULL sends a header only. */
 static volatile struct ra_snap *ra_cur = NULL;
@@ -694,6 +789,8 @@ static void ra_send_one(void)
     USE_SMAP_REGS;
     iop_sys_clock_t t0, t1;
     u32 nb = 0, parts = 1, part, sq = 0;
+    u32 every = 1, marked = 0, next = 0; /* [FORK] next: ra_put_changes()'s place */
+    int track = 0, whole = 1, sent = 1;  /* [FORK] track: this set goes as changes */
 
     ra_rxq = SMAP_REG8(SMAP_R_RXFIFO_FRAME_CNT);
 
@@ -736,7 +833,20 @@ static void ra_send_one(void)
             if (nb > RA_SNAP_MAX_BYTES)
                 nb = RA_SNAP_MAX_BYTES;
 
-            ra_copy(ra_stage, src, nb);
+            /* [FORK] A set too long to go out whole every frame. */
+            every = ra_cur->whole_every;
+            if (every < 1 || every > RA_SNAP_PARTS)
+                every = 1;
+            track = every > 1 && ra_chg_ok;
+            if (every > 1 && !track && ra_sent_any && sq != ra_sent_sq && sq - ra_whole_sq < every) {
+                ra_sent_sq = sq; /* a PC that takes no changes: left out */
+                return;
+            }
+
+            if (track)
+                marked = ra_take_changes(src, nb);
+            else
+                ra_copy(ra_stage, src, nb);
 
             tail = *(volatile u32 *)((const u8 *)ra_cur + RA_SNAP_TRAILER_OFF(nb));
 
@@ -760,8 +870,22 @@ static void ra_send_one(void)
 
     ra_fmt(&ra_payload[RA_OFF(RA_F_BAD)], ra_snap_bad, 4);
 
+    /* [FORK] Changes, unless there are too many or the PC has nothing to put
+       them on. A repeat (the keep-alive) is whole too. */
+    if (track && nb > 0) {
+        whole = !ra_chg_based || ra_chg_bytes != nb || ra_chg_ask || sq == ra_chg_base ||
+                sq - ra_whole_sq >= RA_CHG_WHOLE_EVERY || marked > RA_CHG_PER_PART * RA_CHG_PARTS;
+        if (whole && ra_whole_any && sq != ra_whole_sq && sq - ra_whole_sq < every) {
+            ra_sent_sq = sq; /* too soon after the last: with the next one */
+            return;
+        }
+    }
+    ra_payload[3] = whole ? '5' : 'D';
+
     if (nb > 0) {
         parts = (nb + ra_chunk - 1) / ra_chunk;
+        if (!whole) /* [FORK] one packet even with nothing changed */
+            parts = marked > 0 ? (marked + RA_CHG_PER_PART - 1) / RA_CHG_PER_PART : 1;
         if (parts > RA_SNAP_PARTS)
             parts = RA_SNAP_PARTS;
     }
@@ -775,19 +899,23 @@ static void ra_send_one(void)
 
         if (len > ra_chunk)
             len = ra_chunk;
+        if (!whole) /* [FORK] */
+            len = ra_put_changes(&ra_payload[ra_head_len], nb, &next);
 
         ra_fmt(&ra_payload[RA_OFF(RA_F_SEQ)], ra_seq, 6);
         ra_fmt(&ra_payload[RA_OFF(RA_F_VB)], len, 4);
         ra_fmt(&ra_payload[RA_OFF(RA_F_PT)], part, 1);
         ra_fmt(&ra_payload[RA_OFF(RA_F_NP)], parts, 1);
 
-        ra_copy(&ra_payload[ra_head_len], &ra_stage[off], len);
+        if (whole)
+            ra_copy(&ra_payload[ra_head_len], &ra_stage[off], len);
 
         ret = ra_tx(ra_frame, RA_FRAME_LEN);
 
         if (ret < 0) {
             ra_fail++;
             ra_err = ret;
+            sent = 0; /* [FORK] */
         }
 
         ra_seq++;
@@ -804,6 +932,21 @@ static void ra_send_one(void)
     if (nb > 0) {
         ra_sent_sq = sq;
         ra_sent_any = 1;
+    }
+
+    /* [FORK] What the PC has now. Changes that did not all go out stay marked
+       and go with the next, on the same base. */
+    if (nb > 0 && whole) {
+        ra_whole_sq = sq;
+        ra_whole_any = 1;
+        ra_chg_based = track && sent;
+        ra_chg_ask = 0;
+    }
+    if (track && nb > 0 && sent) {
+        for (part = 0; part < sizeof(ra_chg_map) / sizeof(ra_chg_map[0]); part++)
+            ra_chg_map[part] = 0;
+        ra_chg_base = sq;
+        ra_chg_bytes = nb;
     }
 }
 
@@ -932,6 +1075,7 @@ static void ra_ms_poll(void)
         if (m->len >= 4 && m->text[0] == 'R' && m->text[1] == 'A' && m->text[2] == 'O' && m->text[3] == '1') {
             if (!ra_ms_answered && m->src != 0 && m->src != INADDR_BROADCAST)
                 ra_dst_ip = m->src;
+            ra_read_answer(m->text, m->len); /* [FORK] */
             ra_ms_answered = 1;
         } else {
             ra_handle_pc(m->text, m->len);
@@ -1068,6 +1212,7 @@ static int ra_discover(void)
                    vanish silently. Keep asking in that case. */
                 if (ip != 0 && ip != INADDR_BROADCAST && ra_next_hop_mac(ip, ra_dst_mac)) {
                     ra_dst_ip = ip;
+                    ra_read_answer(rx, got); /* [FORK] */
                     /* Kept open for unlock notices; closed for a game
                        from a share, which receives none. */
                     if (ra_rx_in_game)
@@ -1215,6 +1360,13 @@ static void ra_handle_pc(char *rx, int got)
     if (rx[2] == 'J') {
         /* "RAJ1": stores the gamepad state; no ack. */
         ra_pad_take(rx, got);
+        return;
+    }
+
+    if (rx[2] == 'F') {
+        /* [FORK] "RAF1": the PC missed a packet and cannot use changes until
+           it has a whole snapshot; no ack. */
+        ra_chg_ask = 1;
         return;
     }
 

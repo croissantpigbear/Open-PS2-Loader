@@ -275,7 +275,8 @@ static int ResetIopSpecial(const char *args, unsigned int arglen)
            gamepad. [FORK] With one, slots sized for this game's snapshot, not
            the largest possible: its values plus a pair per chain is the
            most RA_SetupWatchList can end up with. Four if the heap has
-           them, down to one. */
+           them, down to one; fewer for a long snapshot, see
+           RA_SNAP_SLOTS_BYTES. */
         void *snap = NULL;
 
         if (config->raWatchCount > 0) {
@@ -286,6 +287,8 @@ static int ResetIopSpecial(const char *args, unsigned int arglen)
                 bound = RA_SNAP_MAX_BYTES;
             ra_snap_stride = RA_SNAP_TOTAL_FOR(bound);
             for (ra_snap_slots = RA_SNAP_SLOTS; ra_snap_slots > 1; ra_snap_slots--) {
+                if (ra_snap_slots > 2 && ra_snap_stride * ra_snap_slots > RA_SNAP_SLOTS_BYTES)
+                    continue;
                 if ((snap = SifAllocIopHeap(ra_snap_stride * ra_snap_slots)) != NULL)
                     break;
             }

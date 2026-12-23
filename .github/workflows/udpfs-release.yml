@@ -89,13 +89,13 @@ jobs:
             addresses worked out from two memory values. In a check of the PS2 sets on
             RetroAchievements, 1,858 achievements could not unlock before and 342 cannot now.
           - **Large sets are followed every frame**, not every second or third.
-          - **"RA 12/76" in the games list**: how many of each game's achievements you
-            have. Trophy Night shows it under the game's name.
+          - **Achievement count in the games list**: how many of each game's achievements
+            you have. Trophy Night shows it under the game's name.
           - hacan359's changes up to 19 December 2026.
 
-          The first three need [our xeRAbora fork](https://github.com/croissantpigbear/xerabora/releases),
-          a release newer than 2.8.0-wii. "RA 12/76" also needs your Web API key there. For
-          a game you had checked before, run "RA: check game support" once more.
+          The first three need [this xeRAbora fork](https://github.com/croissantpigbear/xerabora/releases),
+          in a release newer than 2.8.0-wii. The achievement count also needs your Web API
+          key there. For a game you had checked before, run "RA: check game support" once more.
 
           Tested on a real PS2 with games from the UDPFS server. Not tested in this
           version: games from USB, and virtual memory cards.

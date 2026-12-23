@@ -7,8 +7,15 @@ games served from a PC or Mac over the network, with RetroAchievements.
   VMC...) and the games show up in OPL's list; ISO, ZSO and CSO.
 - **VHD mode**: a whole disk image served as a block device.
 - Reconnects when the server restarts, in the menu and in a game.
-- Themes: `#Format` (ZSO/CSO badges), `#LongName`, and a `CoverRow` element
-  with `horizontal_list=1` for a row of covers.
+- **More achievements can unlock**: 1440 pointer chains instead of 512, addresses
+  worked out from two memory values, and long sets sent every frame.
+- **"RA 12/76" in the games list**: how far you are in each game.
+- Themes: `#Format` (ZSO/CSO badges), `#LongName`, a `CoverRow` element
+  with `horizontal_list=1` for a row of covers, and `RACountText`.
+
+Longer sets and "RA 12/76" need [our xeRAbora](https://github.com/croissantpigbear/xerabora);
+with hacan359's everything else works, and sets are as in his OPL. For a game
+that you had checked before, run "RA: check game support" once more.
 
 [FORK.md](FORK.md) lists every change to hacan359's code, and why.
 

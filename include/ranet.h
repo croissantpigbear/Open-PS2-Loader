@@ -60,4 +60,9 @@ int raPcLaunchTake(char *line, int size);
 void raPcLaunchDone(void);
 void raPcLaunchReply(const char *text);
 
+/* [FORK] "RA 12/76": how many achievements of the game with this serial the
+   player has. Returns 1 with the text in out, 0 while it is not known or when
+   the game has none. The first calls make the loader ask the PC. */
+int raCountText(const char *serial, char *out, int size);
+
 #endif

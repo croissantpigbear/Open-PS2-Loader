@@ -9,6 +9,7 @@
 #include "include/lang.h"
 #include "include/pad.h"
 #include "include/sound.h"
+#include "include/ranet.h"   /* [FORK] raCountText */
 #include "include/rabadge.h" /* RA: mark over the cover */
 
 #define MENU_POS_V     50
@@ -50,6 +51,7 @@ enum ELEM_ATTRIBUTE_TYPE {
     ELEM_TYPE_BDM_INDEX,
     ELEM_TYPE_GAME_COUNT_TEXT,
     ELEM_TYPE_COVER_ROW, /* [FORK] */
+    ELEM_TYPE_RA_COUNT,  /* [FORK] */
     ELEM_TYPE_COUNT
 };
 
@@ -80,7 +82,8 @@ static const char *elementsType[ELEM_TYPE_COUNT] = {
     "BdmIndex",
     "GameCountText",
     /* [FORK] */
-    "CoverRow"};
+    "CoverRow",
+    "RACountText"};
 
 // Common functions for Text ////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -1056,6 +1059,7 @@ static void drawItemsList(struct menu_list *menu, struct submenu_list *item, con
         }
 
         submenu_list_t *ps = menu->item->pagestart;
+        item_list_t *support = menu->item->userdata; /* [FORK] */
         int others = 0;
         u64 color;
         while (ps && (others++ < itemsList->displayedItems)) {
@@ -1063,6 +1067,19 @@ static void drawItemsList(struct menu_list *menu, struct submenu_list *item, con
                 color = gTheme->selTextColor;
             else
                 color = elem->color;
+
+            /* [FORK] "RA 12/76" at the right end of the line, and the name cut
+               short before it. Not for a list that is centred. */
+            int nameWidth = elem->width;
+            char count[24];
+
+            if (!elem->aligned && raCountText(support->itemGetStartup(support, ps->item.id), count, sizeof(count))) {
+                int right = min(posX + elem->width, screenWidth - posX);
+                int countWidth = rmUnScaleX(fntCalcDimensions(elem->font, count));
+
+                fntRenderString(elem->font, right - countWidth, posY, ALIGN_NONE, 0, 0, count, color);
+                nameWidth = right - countWidth - 10 - posX - (itemsList->decoratorImage ? DECORATOR_SIZE : 0);
+            }
 
             if (itemsList->decoratorImage) {
                 GSTEXTURE *itemIconTex = getGameImageTexture(itemsList->decoratorImage->cache, menu->item->userdata, &ps->item);
@@ -1072,9 +1089,9 @@ static void drawItemsList(struct menu_list *menu, struct submenu_list *item, con
                     if (itemsList->decoratorImage->defaultTexture)
                         rmDrawPixmap(&itemsList->decoratorImage->defaultTexture->source, posX, posY, elem->aligned, DECORATOR_SIZE, DECORATOR_SIZE, elem->scaled, gDefaultCol);
                 }
-                fntRenderString(elem->font, elem->posX + DECORATOR_SIZE, posY, elem->aligned, elem->width, elem->height, submenuItemGetText(&ps->item), color);
+                fntRenderString(elem->font, elem->posX + DECORATOR_SIZE, posY, elem->aligned, nameWidth, elem->height, submenuItemGetText(&ps->item), color);
             } else
-                fntRenderString(elem->font, elem->posX, posY, elem->aligned, elem->width, elem->height, submenuItemGetText(&ps->item), color);
+                fntRenderString(elem->font, elem->posX, posY, elem->aligned, nameWidth, elem->height, submenuItemGetText(&ps->item), color);
 
             posY += MENU_ITEM_HEIGHT;
             ps = ps->next;
@@ -1208,6 +1225,18 @@ static void drawItemText(struct menu_list *menu, struct submenu_list *item, conf
         item_list_t *support = menu->item->userdata;
         fntRenderString(elem->font, elem->posX, elem->posY, elem->aligned, 0, 0, support->itemGetStartup(support, item->item.id), elem->color);
     }
+}
+
+/* [FORK] "RA 12/76" for the selected game, for a theme without a list of names.
+   Nothing where there is nothing to say. */
+static void drawRACount(struct menu_list *menu, struct submenu_list *item, config_set_t *config, struct theme_element *elem)
+{
+    item_list_t *support = menu->item->userdata;
+    char count[24];
+
+    (void)config;
+    if (item && raCountText(support->itemGetStartup(support, item->item.id), count, sizeof(count)))
+        fntRenderString(elem->font, elem->posX, elem->posY, elem->aligned, 0, 0, count, elem->color);
 }
 
 static void drawHintText(struct menu_list *menu, struct submenu_list *item, config_set_t *config, struct theme_element *elem)
@@ -1376,6 +1405,9 @@ static int addGUIElem(const char *themePath, config_set_t *themeConfig, theme_t 
             } else if (!strcmp(elementsType[ELEM_TYPE_ITEM_TEXT], type)) {
                 elem = initBasic(themePath, themeConfig, theme, name, ELEM_TYPE_ITEM_TEXT, 0, 0, ALIGN_CENTER, DIM_UNDEF, DIM_UNDEF, SCALING_RATIO, theme->textColor, theme->fonts[0]);
                 elem->drawElem = &drawItemText;
+            } else if (!strcmp(elementsType[ELEM_TYPE_RA_COUNT], type)) { /* [FORK] */
+                elem = initBasic(themePath, themeConfig, theme, name, ELEM_TYPE_ITEM_TEXT, 0, 0, ALIGN_CENTER, DIM_UNDEF, DIM_UNDEF, SCALING_RATIO, theme->textColor, theme->fonts[0]);
+                elem->drawElem = &drawRACount;
             } else if (!strcmp(elementsType[ELEM_TYPE_HINT_TEXT], type)) {
                 elem = initBasic(themePath, themeConfig, theme, name, ELEM_TYPE_HINT_TEXT, 16, -HINT_HEIGHT, ALIGN_NONE, 12, 20, SCALING_RATIO, theme->textColor, theme->fonts[0]);
                 elem->drawElem = &drawHintText;

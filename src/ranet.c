@@ -1030,6 +1030,155 @@ static void pad_release(void)
     g_pad_hold = 0;
 }
 
+/* ---- [FORK] "RA 12/76" in the games list ---------------------------------
+
+   How many of a game's achievements the player has, asked of the PC client
+   once per start of the loader: it knows which RetroAchievements game a serial
+   is, and has the Web API key. After a game the loader starts anew, so the
+   numbers are never older than that.
+
+     console -> "RAN1 <index> <own-ip> <own-port>"
+     PC      -> "RAN1 OK <index> <chunks> <games>\n" and up to 56 records of
+                16 bytes: the serial, 12 bytes with a zero at the end, how many
+                the player has and how many there are, 16 bits each, low byte
+                first; sorted by serial
+             or "RAN1 WAIT": it is asking the server; or "RAN1 NO <reason>"
+
+   Asked on the I/O thread, a few short tries at a time, as covers are read
+   there too. Without a client nothing shows and the menu is as it was. The
+   network is not brought up for it. */
+struct ra_count
+{
+    char serial[12];
+    u16 got;
+    u16 total;
+};
+
+#define RA_COUNTS_MAX   2048
+#define RA_COUNTS_CHUNK 56    /* games in one answer */
+#define RA_COUNTS_TRIES 4     /* a second in all */
+#define RA_COUNTS_FIRST 1500  /* ms after the first game showed */
+#define RA_COUNTS_WAIT  1500  /* the PC is asking the server */
+#define RA_COUNTS_SOON  5000  /* no answer: the PC may still be starting */
+#define RA_COUNTS_LATER 60000 /* and after a few of those */
+
+static struct ra_count g_counts[RA_COUNTS_MAX];
+static volatile int g_counts_n = 0;      /* set last: the menu may look from then on */
+static volatile int g_counts_asking = 0; /* queued or running */
+static volatile u32 g_counts_next = 0;   /* when to ask, 0 before the first game showed */
+static int g_counts_failed = 0;
+
+/* 1: got them. 0: the PC is still asking. -1: no answer, or it has none. */
+static int counts_ask(void)
+{
+    struct sockaddr_in to[2];
+    char req[64], myaddr[32];
+    u8 ip[4];
+    int sock, nto, i, chunks = 1, games = 0, n = 0, result = -1;
+
+    sock = socket(AF_INET, SOCK_DGRAM, 0);
+    if (sock < 0)
+        return -1; /* open_pc_socket() would bring the network up */
+    disconnect(sock);
+
+    sock = open_pc_socket(myaddr, sizeof(myaddr), ip);
+    if (sock < 0)
+        return -1;
+    nto = pc_targets(to);
+
+    for (i = 0; i < chunks; i++) {
+        int idx = -1, attempt, got = 0;
+        char *data = NULL;
+
+        /* An answer to an earlier try can come late: ask again. */
+        for (attempt = 0; attempt < 3; attempt++) {
+            snprintf(req, sizeof(req), "RAN1 %d%s", i, myaddr);
+            got = ask(sock, to, &nto, req, g_rx, sizeof(g_rx), RA_COUNTS_TRIES);
+            if (got <= 0 || strncmp(g_rx, "RAN1 ", 5) != 0)
+                break;
+            if (strncmp(g_rx, "RAN1 WAIT", 9) == 0) {
+                result = 0;
+                break;
+            }
+            data = memchr(g_rx, '\n', got);
+            if (data == NULL || sscanf(g_rx, "RAN1 OK %d %d %d", &idx, &chunks, &games) != 3 || idx == i)
+                break;
+        }
+        if (idx != i || data == NULL)
+            break;
+        /* The PC fills its datagrams up with spaces, so what is left over is
+           not a game. */
+        for (data++; data + sizeof(struct ra_count) <= g_rx + got && n < RA_COUNTS_MAX && n < games &&
+                     n < (i + 1) * RA_COUNTS_CHUNK;
+             n++) {
+            memcpy(&g_counts[n], data, sizeof(struct ra_count));
+            g_counts[n].serial[sizeof(g_counts[n].serial) - 1] = '\0';
+            data += sizeof(struct ra_count);
+        }
+        if (i + 1 >= chunks)
+            result = n == games || n == RA_COUNTS_MAX ? 1 : -1;
+    }
+    disconnect(sock);
+    if (result == 1)
+        g_counts_n = n;
+    LOG("RA: progress of %d games, result %d\n", n, result);
+    return result;
+}
+
+static void counts_job(void)
+{
+    int r;
+
+    pad_hold();
+    r = counts_ask();
+    pad_release();
+
+    if (r == 0) {
+        g_counts_next = pad_ms() + RA_COUNTS_WAIT;
+    } else if (r < 0) {
+        g_counts_next = pad_ms() + (++g_counts_failed < 4 ? RA_COUNTS_SOON : RA_COUNTS_LATER);
+    } else if (g_counts_n == 0) {
+        g_counts_next = pad_ms() + RA_COUNTS_LATER; /* a client that knows no game yet */
+    }
+    g_counts_asking = 0;
+}
+
+/* Runs in the menu's drawing, for each game on the screen. */
+int raCountText(const char *serial, char *out, int size)
+{
+    int lo = 0, hi = g_counts_n - 1;
+
+    if (serial == NULL || serial[0] == '\0')
+        return 0;
+
+    if (hi < 0) {
+        if (g_counts_next == 0) {
+            g_counts_next = pad_ms() + RA_COUNTS_FIRST;
+        } else if (!g_counts_asking && (int)(pad_ms() - g_counts_next) >= 0) {
+            g_counts_asking = 1;
+            if (ioPutRequest(IO_CUSTOM_SIMPLEACTION, &counts_job) != IO_OK) {
+                g_counts_asking = 0;
+                g_counts_next = pad_ms() + RA_COUNTS_SOON;
+            }
+        }
+        return 0;
+    }
+
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2, c = strcmp(serial, g_counts[mid].serial);
+
+        if (c == 0) {
+            snprintf(out, size, "RA %u/%u", g_counts[mid].got, g_counts[mid].total);
+            return 1;
+        }
+        if (c < 0)
+            hi = mid - 1;
+        else
+            lo = mid + 1;
+    }
+    return 0;
+}
+
 int raAskPatchKinds(const char *serial, unsigned int crc, struct ra_patch_kind *out, int max)
 {
     int r;

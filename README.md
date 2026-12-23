@@ -10,6 +10,9 @@
 > · [UDPFS Server and OPL Library for Windows and macOS](https://github.com/croissantpigbear/udpfs-server/releases)
 > · [What's new in this fork](README-UDPFS.md)
 >
+> <img src="gfx/achievement-count.jpg" alt="The achievement count in the Trophy Night theme" width="48%">
+> <img src="gfx/achievement-count-shelf.jpg" alt="The achievement count in the Shelf theme" width="48%">
+>
 > Everything below is hacan359's OPL-RA README.
 
 # Open PS2 Loader with a RetroAchievements agent

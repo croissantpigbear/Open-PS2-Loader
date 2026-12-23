@@ -3,6 +3,12 @@
 This branch (`udpfs`) adds UDPFS to [hacan359's OPL-RA](https://github.com/hacan359/Open-PS2-Loader):
 games served from a PC or Mac over the network, with RetroAchievements.
 
+<p align="center">
+  <img src="gfx/achievement-count.jpg" alt="Trophy Night on a TV: a list of games, and Crash Bandicoot The Wrath of Cortex with 38 of 87 achievements" width="49%">
+  <img src="gfx/achievement-count-shelf.jpg" alt="Shelf on a TV: a row of covers, and the same game with its achievement count" width="49%"><br>
+  <em>The achievement count on a real PS2, in the Trophy Night and Shelf themes.</em>
+</p>
+
 - **Folder mode**: point the server at your OPL folder (DVD, CD, CFG, ART,
   VMC...) and the games show up in OPL's list; ISO, ZSO and CSO.
 - **VHD mode**: a whole disk image served as a block device.

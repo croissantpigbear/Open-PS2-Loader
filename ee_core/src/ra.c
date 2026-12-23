@@ -224,6 +224,59 @@ void RA_SetupWatchList(void)
         ra_whole_every = 1;
 }
 
+/* [FORK] A node's bits(parent) * scale + offset; was part of the loop below,
+   which now needs it for both halves of an operation as well. A parent among
+   the nodes must come before node first. */
+static u32 ra_term(const u8 *vals, int i, int first)
+{
+    u32 w = RA_NODE_W(i);
+    u32 parent = RA_NODE_PARENT(w);
+    u32 width = RA_NODE_WIDTH(w);
+    u32 base;
+
+    if (RA_NODE_FROM_NODE(w)) {
+        base = parent < (u32)first ? RA_NODE_VAL(parent) : 0;
+    } else if (RA_NODE_BASE(i) == 0) {
+        base = 0; /* the parent was out of range at setup */
+    } else {
+        u32 psize = RA_NODE_BASE(i) & 0xF;
+        const u8 *at = &vals[RA_NODE_BASE(i) >> 4];
+
+        if (psize == 4) {
+            base = RA_WORD(at);
+        } else {
+            base = at[0];
+            if (psize == 2)
+                base |= (u32)at[1] << 8;
+        }
+    }
+
+    base >>= RA_NODE_SHIFT(w);
+    if (width != 0 && width < 32)
+        base &= (1u << width) - 1;
+
+    return base * RA_NODE_MUL(i) + RA_NODE_OFF(i);
+}
+
+/* [FORK] On 32 bits without a sign, as rcheevos does it. */
+static u32 ra_operate(u32 op, u32 a, u32 b)
+{
+    switch (op) {
+        case RA_OP_ADD:
+            return a + b;
+        case RA_OP_MUL:
+            return a * b;
+        case RA_OP_DIV:
+            return b != 0 ? a / b : 0;
+        case RA_OP_MOD:
+            return b != 0 ? a % b : 0;
+        case RA_OP_AND:
+            return a & b;
+        default:
+            return a ^ b;
+    }
+}
+
 /* One snapshot per frame.
 
    If the previous DMA is still in flight the frame is skipped, not
@@ -330,36 +383,30 @@ static void ra_snap_send(void)
     off = ra_watch_bytes;
     for (i = 0; i < ra_node_count && off + RA_NODE_PAIR_BYTES <= ra_snap_bytes; i++) {
         u32 w = RA_NODE_W(i);
-        u32 parent = RA_NODE_PARENT(w);
         u32 size = RA_NODE_SIZE(w);
-        u32 width = RA_NODE_WIDTH(w);
-        u32 base, addr, v = 0;
+        u32 addr, v = 0;
 
-        if (size != 1 && size != 2 && size != 4) {
-            size = 0;
-            base = 0;
-        } else if (RA_NODE_FROM_NODE(w)) {
-            base = parent < (u32)i ? RA_NODE_VAL(parent) : 0;
-        } else if (RA_NODE_BASE(i) == 0) {
-            base = 0; /* the parent was out of range at setup */
-        } else {
-            u32 psize = RA_NODE_BASE(i) & 0xF;
-            const u8 *at = &vals[RA_NODE_BASE(i) >> 4];
+        /* [FORK] Two terms make a value: no read, see ra_watch.h. The loader
+           checked that the second is there. */
+        if (RA_NODE_IS_OP(w) && i + 1 < ra_node_count && off + 2 * RA_NODE_PAIR_BYTES <= ra_snap_bytes) {
+            u32 a = ra_term(vals, i, i);
+            u32 b = RA_NODE_IS_CONST(RA_NODE_W(i + 1)) ? RA_NODE_OFF(i + 1) : ra_term(vals, i + 1, i);
 
-            if (psize == 4) {
-                base = RA_WORD(at);
-            } else {
-                base = at[0];
-                if (psize == 2)
-                    base |= (u32)at[1] << 8;
-            }
+            v = ra_operate(RA_NODE_OP(w), a, b);
+            RA_NODE_VAL(i) = v;
+            RA_NODE_VAL(i + 1) = 0;
+            RA_WORD(&vals[off]) = 0;
+            RA_WORD(&vals[off + 4]) = v;
+            RA_WORD(&vals[off + 8]) = 0;
+            RA_WORD(&vals[off + 12]) = 0;
+            off += 2 * RA_NODE_PAIR_BYTES;
+            i++;
+            continue;
         }
 
-        base >>= RA_NODE_SHIFT(w);
-        if (width != 0 && width < 32)
-            base &= (1u << width) - 1;
-
-        addr = (base * RA_NODE_MUL(i) + RA_NODE_OFF(i)) & 0x1FFFFFFF;
+        if (size != 1 && size != 2 && size != 4)
+            size = 0;
+        addr = ra_term(vals, i, i) & 0x1FFFFFFF;
 
         if (size == 0 || addr < RA_RAM_LOW || addr + size > RA_RAM_HIGH) {
             addr = 0;

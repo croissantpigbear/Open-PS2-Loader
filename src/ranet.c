@@ -15,7 +15,7 @@
   goes there directly.
 
   Protocol, plain text:
-    console -> "RAQ1 <hash32> <serial> <own-ip> <own-port> <elf-crc> <kinds> <chains>"
+    console -> "RAQ1 <hash32> <serial> <own-ip> <own-port> <elf-crc> <kinds> <chains> 1"
     PC      -> "RAA1 OK <bytes> <chunks> [<achievements> <title>]",
                "RAA1 WAIT" or "RAA1 NO"
     console -> "RAG1 <hash32> <chunk-index> <own-ip> <own-port>"
@@ -707,8 +707,9 @@ static int ask_pc(const char *hash, const char *serial, unsigned int crc, unsign
 
     /* The request ends with the checksum of the executable and the
        kinds of patch wanted. */
-    /* [FORK] The last number: how many pointer chains this build follows. */
-    snprintf(req, sizeof(req), "RAQ1 %s %s%s %08X %X %d", hash, serial, myaddr, crc, kinds, RA_NODE_MAX);
+    /* [FORK] The last two: how many pointer chains this build follows, and 1
+       for operation nodes (ra_watch.h). */
+    snprintf(req, sizeof(req), "RAQ1 %s %s%s %08X %X %d 1", hash, serial, myaddr, crc, kinds, RA_NODE_MAX);
     LOG("RA: asking the PC about %s\n", hash);
 
     got = ask(sock, to, &nto, req, g_rx, sizeof(g_rx), RA_TRY);

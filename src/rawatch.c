@@ -108,10 +108,13 @@ static int CheckEntries(const unsigned int *ents, int count, int bytes)
    ee_core walks these in an interrupt handler with the game running, so
    nothing is checked there: a parent must already be resolved when its
    child is read, and a size must be one the reader knows. A list that
-   breaks either rule is thrown away whole rather than half-used. */
-static void TakeNodes(const struct ra_node *nodes, unsigned int count)
+   breaks either rule is thrown away whole rather than half-used.
+
+   [FORK] ops: the list may have operation nodes. Then the second of the two
+   must be there, and neither may hang off the pair itself. */
+static void TakeNodes(const struct ra_node *nodes, unsigned int count, int ops)
 {
-    unsigned int i;
+    unsigned int i, first;
 
     gNodeCount = 0;
 
@@ -132,13 +135,34 @@ static void TakeNodes(const struct ra_node *nodes, unsigned int count)
         unsigned int parent = RA_NODE_PARENT(nodes[i].w);
         unsigned int size = RA_NODE_SIZE(nodes[i].w);
 
+        /* [FORK] */
+        first = i;
+        if (!ops && (nodes[i].w >> 27) != 0) {
+            LOG("RA: chain %u is of a kind the list should not have; dropping the chains\n", i);
+            return;
+        }
+        if (RA_NODE_IS_OP(nodes[i].w)) {
+            if (RA_NODE_OP(nodes[i].w) > RA_OP_XOR || i + 1 >= count || !RA_NODE_IS_TERM2(nodes[i + 1].w)) {
+                LOG("RA: chain %u is an operation the reader does not know; dropping the chains\n", i);
+                return;
+            }
+        } else if (RA_NODE_IS_TERM2(nodes[i].w)) {
+            if (i == 0 || !RA_NODE_IS_OP(nodes[i - 1].w)) {
+                LOG("RA: chain %u belongs to no operation; dropping the chains\n", i);
+                return;
+            }
+            if (RA_NODE_IS_CONST(nodes[i].w))
+                continue;
+            first = i - 1;
+        }
+
         if (size != 1 && size != 2 && size != 4) {
             LOG("RA: chain %u reads %u bytes; dropping the chains\n", i, size);
             return;
         }
 
         if (RA_NODE_FROM_NODE(nodes[i].w)) {
-            if (parent >= i) {
+            if (parent >= first) {
                 LOG("RA: chain %u waits on chain %u; dropping the chains\n", i, parent);
                 return;
             }
@@ -429,11 +453,11 @@ int SetWatchList(const void *data, int len, const char *startup)
         if (left >= (int)sizeof(struct ra_node_file)) {
             const struct ra_node_file *nf = (const struct ra_node_file *)tail;
 
-            if (nf->magic == RA_NODE_MAGIC && nf->count <= RA_NODE_MAX &&
+            if ((nf->magic == RA_NODE_MAGIC || nf->magic == RA_NODE_MAGIC_OPS) && nf->count <= RA_NODE_MAX &&
                 left >= (int)(sizeof(*nf) + nf->count * sizeof(struct ra_node))) {
                 int used = (int)(sizeof(*nf) + nf->count * sizeof(struct ra_node));
 
-                TakeNodes((const struct ra_node *)(nf + 1), nf->count);
+                TakeNodes((const struct ra_node *)(nf + 1), nf->count, nf->magic == RA_NODE_MAGIC_OPS);
                 tail += used;
                 left -= used;
             }
@@ -559,12 +583,12 @@ int LoadWatchList(const char *path, const char *startup)
         struct ra_hash_file hf;
         int have = read(fd, &nf, sizeof(nf));
 
-        if (have == (int)sizeof(nf) && nf.magic == RA_NODE_MAGIC &&
+        if (have == (int)sizeof(nf) && (nf.magic == RA_NODE_MAGIC || nf.magic == RA_NODE_MAGIC_OPS) &&
             nf.count > 0 && nf.count <= RA_NODE_MAX) {
             int want = (int)(nf.count * sizeof(struct ra_node));
 
             if (read(fd, gNodeList, want) == want)
-                TakeNodes(gNodeList, nf.count);
+                TakeNodes(gNodeList, nf.count, nf.magic == RA_NODE_MAGIC_OPS);
             have = read(fd, &nf, sizeof(nf));
         }
 

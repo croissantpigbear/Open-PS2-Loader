@@ -25,6 +25,7 @@ word for a change to Neutrino's code, so it stays there.
 | **Four snapshot slots** | with one buffer, a third of the frames of a busy game never reached the PC, and achievements could be missed | `modules/network/common/ra_snap.h` (the note "Slots"), `ee_core/src/ra.c`, `iopmgr.c`, `raudp.c` |
 | **1440 pointer chains** instead of 512 | 1000 achievements in 30 games could not unlock for it | `modules/network/common/ra_watch.h`, `src/rawatch.c`, `src/ranet.c` |
 | **Changes only** for a long snapshot | one of more than three packets went out every second or third frame, so a moment of one frame was missed; now what changed goes every frame, as on our Wii build. Needs our xeRAbora; with another it is as before | `ra_watch.h` (the note "Changes only"), `modules/network/raudp/raudp.c`, `ee_core/src/ra.c` |
+| **Operation nodes**: an address from two memory values added, multiplied, divided, and so on | about 750 achievements in 16 games could not unlock for it, 90 of Darkwatch's 96 among them | `ra_watch.h` (the note "Operation nodes"), `src/rawatch.c`, `ee_core/src/ra.c` |
 | telemetry at a higher priority on the UDPFS stack | the disc's network traffic kept it waiting | `modules/network/raudp/raudp.c` |
 | **Themes:** `CoverRow`, `horizontal_list`, `#LongName`, ZSO and CSO badges | what our two themes need | `src/themes.c`, `src/menusys.c`, `src/supportbase.c`, `include/themes.h` |
 | a fix: `GameCountText` wrote past its buffer | starting a game could hang at "Loading config" | `src/themes.c` |
@@ -54,12 +55,12 @@ newer in-game sio2man (`e87ba68`, `7af5fdb`), and remembered cheat choices
 ## Which client
 
 Our xeRAbora fork and this build tell each other what they can do: the console says
-at the end of `RAQ1` how many chains it follows, and the client's `RAO1` ends in
+at the end of `RAQ1` how many chains it follows and whether it takes operation nodes, and the client's `RAO1` ends in
 ` changes`. Either works with hacan359's of the other, with 512 chains and whole snapshots.
 A game that gains by it needs "RA: check game support" once, for its longer list.
 
 The test for this runs the code of `ra.c`, `raudp.c` and `rawatch.c` against the
-client, without a console: `wii/test/ps2_changes.py` in our xeRAbora fork.
+client, without a console: `wii/test/ps2_changes.py` and `ps2_ops.py` in our xeRAbora fork.
 
 ## Rules for a change
 

@@ -75,6 +75,7 @@ typedef struct
        is the distance from the row's centre to the first neighbour's
        inner edge, the room the theme's own ItemCover takes. */
     int isCoverRow;
+    int raCount; /* "RA 12/76" at the end of each line */
     int side;
     int coverWidth;
     int coverHeight;

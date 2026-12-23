@@ -1069,11 +1069,12 @@ static void drawItemsList(struct menu_list *menu, struct submenu_list *item, con
                 color = elem->color;
 
             /* [FORK] "RA 12/76" at the right end of the line, and the name cut
-               short before it. Not for a list that is centred. */
+               short before it. Not for a list that is centred, nor in a theme
+               that says ra_count=0, to show it elsewhere with RACountText. */
             int nameWidth = elem->width;
             char count[24];
 
-            if (!elem->aligned && raCountText(support->itemGetStartup(support, ps->item.id), count, sizeof(count))) {
+            if (itemsList->raCount && !elem->aligned && raCountText(support->itemGetStartup(support, ps->item.id), count, sizeof(count))) {
                 int right = min(posX + elem->width, screenWidth - posX);
                 int countWidth = rmUnScaleX(fntCalcDimensions(elem->font, count));
 
@@ -1122,6 +1123,9 @@ static void initItemsList(const char *themePath, config_set_t *themeConfig, them
 
     itemsList->decoratorImage = NULL;
     itemsList->isCoverRow = 0; /* [FORK] */
+    itemsList->raCount = 1;    /* [FORK] */
+    snprintf(elemProp, sizeof(elemProp), "%s_ra_count", name);
+    configGetInt(themeConfig, elemProp, &itemsList->raCount);
 
     elem->extended = itemsList;
     // elem->endElem = &endBasic; does the job

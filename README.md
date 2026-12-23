@@ -4,6 +4,8 @@
 
 > **This fork (branch `udpfs`) adds UDPFS:** play your games from a folder
 > on a PC or Mac over the network, with RetroAchievements, and two themes.
+> It also brings over work first done for the Wii: more achievements can
+> unlock, and the games list shows an achievement count.
 > **Downloads:** [OPL ELF and themes](https://github.com/croissantpigbear/Open-PS2-Loader/releases)
 > · [UDPFS Server and OPL Library for Windows and macOS](https://github.com/croissantpigbear/udpfs-server/releases)
 > · [What's new in this fork](README-UDPFS.md)

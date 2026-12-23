@@ -93,6 +93,10 @@ jobs:
             you have. Trophy Night shows it under the game's name.
           - hacan359's changes up to 19 December 2026.
 
+          Much of this was first made for the Wii, in
+          [USB Loader GX RA](https://github.com/croissantpigbear/usbloadergx-ra),
+          and is now being applied to the PS2.
+
           The first three need [this xeRAbora fork](https://github.com/croissantpigbear/xerabora/releases),
           in a release newer than 2.8.0-wii. The achievement count also needs your Web API
           key there. For a game you had checked before, run "RA: check game support" once more.

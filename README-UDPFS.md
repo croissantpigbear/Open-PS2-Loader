@@ -9,13 +9,29 @@ games served from a PC or Mac over the network, with RetroAchievements.
 - Reconnects when the server restarts, in the menu and in a game.
 - **More achievements can unlock**: 1440 pointer chains instead of 512, addresses
   worked out from two memory values, and long sets sent every frame.
-- **"RA 12/76" in the games list**: how far you are in each game.
+- **Achievement count in the games list**: how many of each game's achievements
+  you have.
 - Themes: `#Format` (ZSO/CSO badges), `#LongName`, a `CoverRow` element
   with `horizontal_list=1` for a row of covers, and `RACountText`.
 
-Longer sets and "RA 12/76" need [our xeRAbora](https://github.com/croissantpigbear/xerabora);
-with hacan359's everything else works, and sets are as in his OPL. For a game
-that you had checked before, run "RA: check game support" once more.
+Longer sets and the achievement count need [this xeRAbora fork](https://github.com/croissantpigbear/xerabora),
+in a release newer than 2.8.0-wii. With hacan359's xeRAbora everything else works,
+and sets are as in his OPL. For a game that you had checked before, run "RA: check
+game support" once more.
+
+## From the Wii to the PS2
+
+Much of the RetroAchievements work here was done for the Wii first, in
+[USB Loader GX RA](https://github.com/croissantpigbear/usbloadergx-ra) and
+the same xeRAbora fork, and is now being applied to the PS2:
+
+- **Sending only what changed.** Wii sets can be very large, so the Wii sends
+  what differs from the frame before. Large PS2 sets now do the same, and are
+  followed every frame.
+- **Addresses worked out from two memory values**, in the same format on both.
+- **The achievement count** in the games list, as in USB Loader GX RA.
+
+## More about this branch
 
 [FORK.md](FORK.md) lists every change to hacan359's code, and why.
 

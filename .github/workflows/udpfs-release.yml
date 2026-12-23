@@ -1,7 +1,7 @@
 # Run by hand (Actions > UDPFS release > Run workflow) on the udpfs branch
 # with a tag such as udpfs-v1.2. GitHub builds OPL-RA with UDPFS and the
 # two themes (from croissantpigbear/udpfs-server) and publishes them as a
-# release. Running it again with the same tag replaces that release.
+# release. Running it again with the same tag replaces that release, tag and all.
 name: UDPFS release
 
 on:
@@ -107,6 +107,6 @@ jobs:
           Every change to OPL-RA, and why: FORK.md on the udpfs branch.
           NOTES
           sed -i 's/^          //' notes.md
-          gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes
+          gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes --cleanup-tag
           gh release create "$TAG" --target "$GITHUB_SHA" --title "OPL-RA with UDPFS $TAG" --notes-file notes.md \
             built/OPL-RA-udpfs.ELF built/thm_TrophyNight.zip built/thm_Shelf.zip
